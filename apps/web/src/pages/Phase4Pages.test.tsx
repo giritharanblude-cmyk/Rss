@@ -46,6 +46,7 @@ describe('Phase 4 pages', () => {
       id: string;
       name: string;
       categoryKeys: string[];
+      keywordCategoryIds: string[];
       createdAt: string;
       updatedAt: string;
     }[] = [];
@@ -61,6 +62,7 @@ describe('Phase 4 pages', () => {
           {
             id: '00000000-0000-4000-8000-000000000020',
             ...body,
+            keywordCategoryIds: [],
             createdAt: '2026-11-04T08:00:00.000Z',
             updatedAt: '2026-11-04T08:00:00.000Z',
           },
@@ -179,6 +181,7 @@ describe('Phase 4 pages', () => {
       id: string;
       name: string;
       categoryKeys: string[];
+      keywordCategoryIds: string[];
       createdAt: string;
       updatedAt: string;
     }[] = [];
@@ -195,6 +198,7 @@ describe('Phase 4 pages', () => {
           {
             id: '00000000-0000-4000-8000-000000000033',
             ...body,
+            keywordCategoryIds: [],
             createdAt: '2026-11-04T08:00:00.000Z',
             updatedAt: '2026-11-04T08:00:00.000Z',
           },
@@ -284,6 +288,7 @@ describe('Phase 4 pages', () => {
       id: '00000000-0000-4000-8000-000000000021',
       name: 'Mina topics',
       categoryKeys: ['Hospitals and industry'],
+      keywordCategoryIds: [],
       createdAt: '2026-11-04T08:00:00.000Z',
       updatedAt: '2026-11-04T08:00:00.000Z',
     };
@@ -334,6 +339,7 @@ describe('Phase 4 pages', () => {
       id: '00000000-0000-4000-8000-000000000022',
       name: 'Hospital updates',
       categoryKeys: ['Hospitals and industry', 'Drugs and approvals'],
+      keywordCategoryIds: [],
       createdAt: '2026-11-04T08:00:00.000Z',
       updatedAt: '2026-11-04T08:00:00.000Z',
     };
@@ -385,6 +391,7 @@ describe('Phase 4 pages', () => {
       id: '00000000-0000-4000-8000-000000000023',
       name: 'Invalid set',
       categoryKeys: ['Custom category'],
+      keywordCategoryIds: [],
       createdAt: '2026-11-04T08:00:00.000Z',
       updatedAt: '2026-11-04T08:00:00.000Z',
     };
@@ -555,6 +562,76 @@ describe('Phase 4 pages', () => {
     expect(screen.getByText(/No messages sent/)).toBeInTheDocument();
   });
 
+  it('lets a member create a keyword category and attach it to a rule', async () => {
+    const member = { ...user, name: 'Mina', role: 'member' };
+    const categoryId = '00000000-0000-4000-8000-000000000040';
+    let categories: {
+      id: string;
+      name: string;
+      keywords: string[];
+      createdAt: string;
+      updatedAt: string;
+    }[] = [];
+    const calls: [RequestInfo | URL, RequestInit | undefined][] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      calls.push([input, init]);
+      if (path === '/api/auth/me') return jsonResponse(200, { user: member });
+      if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [] });
+      if (path === '/api/keyword-categories' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { name: string; keywords: string[] };
+        categories = [
+          {
+            id: categoryId,
+            ...body,
+            createdAt: '2026-11-04T08:00:00.000Z',
+            updatedAt: '2026-11-04T08:00:00.000Z',
+          },
+        ];
+        return jsonResponse(201, { category: categories[0] });
+      }
+      if (path === '/api/keyword-categories') return jsonResponse(200, { categories });
+      if (path === '/api/alert-rules' && init?.method === 'POST') {
+        return jsonResponse(201, {
+          rule: {
+            ...JSON.parse(String(init.body)),
+            id: '00000000-0000-4000-8000-000000000041',
+            createdAt: '2026-11-04T08:00:00.000Z',
+          },
+        });
+      }
+      if (path.startsWith('/api/alert-rules')) {
+        return jsonResponse(200, { rules: [], page: 1, pageSize: 25, total: 0 });
+      }
+      return jsonResponse(204, {});
+    });
+    window.history.pushState({}, '', '/alerts');
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add keyword category' }));
+    fireEvent.change(screen.getByLabelText('Category name'), { target: { value: 'Sports' } });
+    fireEvent.change(screen.getByLabelText('Keywords or phrases (one per line)'), {
+      target: { value: 'cricket\nbasketball' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save keyword category' }));
+
+    const sportsCheckbox = await screen.findByRole('checkbox', { name: 'Sports' });
+    fireEvent.click(sportsCheckbox);
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }));
+
+    await waitFor(() => {
+      expect(calls).toContainEqual([
+        '/api/alert-rules',
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.stringContaining(`"keywordCategoryIds":["${categoryId}"]`),
+        }),
+      ]);
+    });
+  });
+
   it('lets a member open Alerts & Schedule and see their saved rule', async () => {
     const member = { ...user, name: 'Mina', role: 'member' };
     const memberRule = {
@@ -603,6 +680,7 @@ describe('Phase 4 pages', () => {
       id: '00000000-0000-4000-8000-000000000030',
       name: 'Mina topics',
       categoryKeys: ['Hospitals and industry'],
+      keywordCategoryIds: [],
       createdAt: '2026-11-04T08:00:00.000Z',
       updatedAt: '2026-11-04T08:00:00.000Z',
     };
@@ -610,6 +688,7 @@ describe('Phase 4 pages', () => {
       id: '00000000-0000-4000-8000-000000000031',
       name: 'Empty custom topic',
       categoryKeys: [],
+      keywordCategoryIds: [],
       createdAt: '2026-11-04T08:00:00.000Z',
       updatedAt: '2026-11-04T08:00:00.000Z',
     };

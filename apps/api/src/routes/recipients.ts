@@ -4,6 +4,9 @@ import {
   alertPreviewInputSchema,
   alertRuleInputSchema,
   consentUpdateSchema,
+  keywordCategoryInputSchema,
+  keywordCategoryListResponseSchema,
+  keywordCategorySchema,
   listPaginationQuerySchema,
   publicTokenParamsSchema,
   publicTopicsUpdateSchema,
@@ -20,6 +23,10 @@ import {
 import type { AuthService } from '../auth/service';
 import type { AlertPreviewService } from '../alerts/preview';
 import { HttpError } from '../errors';
+import {
+  KeywordCategoryConflictError,
+  KeywordCategoryOwnerError,
+} from '../repositories/recipients';
 import type {
   AlertRuleRecord,
   AlertRuleRepository,
@@ -68,9 +75,36 @@ function toTopicSetResponse(topicSet: TopicSetRecord) {
     id: topicSet.id,
     name: topicSet.name,
     categoryKeys: topicSet.categoryKeys,
+    keywordCategoryIds: topicSet.keywordCategoryIds,
     createdAt: topicSet.createdAt.toISOString(),
     updatedAt: topicSet.updatedAt.toISOString(),
   });
+}
+
+function toKeywordCategoryResponse(
+  category: Awaited<ReturnType<RecipientRepository['listKeywordCategories']>>[number],
+) {
+  return keywordCategorySchema.parse({
+    id: category.id,
+    name: category.name,
+    keywords: category.keywords,
+    createdAt: category.createdAt.toISOString(),
+    updatedAt: category.updatedAt.toISOString(),
+  });
+}
+
+async function categoryOperation<T>(operation: Promise<T>): Promise<T> {
+  try {
+    return await operation;
+  } catch (error) {
+    if (error instanceof KeywordCategoryOwnerError) {
+      throw new HttpError(400, error.message);
+    }
+    if (error instanceof KeywordCategoryConflictError) {
+      throw new HttpError(409, error.message);
+    }
+    throw error;
+  }
 }
 
 function readId(request: Parameters<typeof readUser>[0]): string {
@@ -92,6 +126,48 @@ export function registerRecipientRoutes(
   app: FastifyInstance,
   options: RecipientRouteOptions,
 ): void {
+  app.get('/api/keyword-categories', async (request, reply) => {
+    const user = await readUser(request, options.auth, options.jwtSecret);
+    const categories = await options.recipients.listKeywordCategories(user.id);
+    return reply.send(
+      keywordCategoryListResponseSchema.parse({
+        categories: categories.map(toKeywordCategoryResponse),
+      }),
+    );
+  });
+
+  app.post('/api/keyword-categories', async (request, reply) => {
+    const user = await readUser(request, options.auth, options.jwtSecret);
+    const input = parseBody(keywordCategoryInputSchema, request.body);
+    const category = await categoryOperation(
+      options.recipients.createKeywordCategory(input, user.id),
+    );
+    return reply.code(201).send({ category: toKeywordCategoryResponse(category) });
+  });
+
+  app.patch('/api/keyword-categories/:id', async (request, reply) => {
+    const user = await readUser(request, options.auth, options.jwtSecret);
+    const category = await categoryOperation(
+      options.recipients.updateKeywordCategory(
+        readId(request),
+        parseBody(keywordCategoryInputSchema, request.body),
+        user.id,
+      ),
+    );
+    if (!category) throw new HttpError(404, 'That category was not found.');
+    return reply.send({ category: toKeywordCategoryResponse(category) });
+  });
+
+  app.delete('/api/keyword-categories/:id', async (request, reply) => {
+    const user = await readUser(request, options.auth, options.jwtSecret);
+    const result = await options.recipients.deleteKeywordCategory(readId(request), user.id);
+    if (result === 'not-found') throw new HttpError(404, 'That category was not found.');
+    if (result === 'referenced') {
+      throw new HttpError(409, 'Remove this category from all alert rules before deleting it.');
+    }
+    return reply.code(204).send();
+  });
+
   app.get('/api/topic-sets', async (request, reply) => {
     const user = await readUser(request, options.auth, options.jwtSecret);
     const topicSets = await options.recipients.listTopicSets(user.id);
@@ -103,16 +179,18 @@ export function registerRecipientRoutes(
   app.post('/api/topic-sets', async (request, reply) => {
     const user = await readUser(request, options.auth, options.jwtSecret);
     const input = parseBody(topicSetInputSchema, request.body);
-    const topicSet = await options.recipients.createTopicSet(input, user.id);
+    const topicSet = await categoryOperation(options.recipients.createTopicSet(input, user.id));
     return reply.code(201).send({ topicSet: toTopicSetResponse(topicSet) });
   });
 
   app.patch('/api/topic-sets/:id', async (request, reply) => {
     const user = await readUser(request, options.auth, options.jwtSecret);
-    const topicSet = await options.recipients.updateTopicSet(
-      readId(request),
-      parseBody(topicSetInputSchema, request.body),
-      user.id,
+    const topicSet = await categoryOperation(
+      options.recipients.updateTopicSet(
+        readId(request),
+        parseBody(topicSetInputSchema, request.body),
+        user.id,
+      ),
     );
     if (!topicSet) throw new HttpError(404, 'That topic set was not found.');
     return reply.send({ topicSet: toTopicSetResponse(topicSet) });
@@ -203,7 +281,7 @@ export function registerRecipientRoutes(
   app.post('/api/alert-rules', async (request, reply) => {
     const user = await readUser(request, options.auth, options.jwtSecret);
     const rule = validateTimezone(parseBody(alertRuleInputSchema, request.body));
-    const created = await options.rules.createAlertRule(rule, user.id);
+    const created = await categoryOperation(options.rules.createAlertRule(rule, user.id));
     return reply.code(201).send({ rule: toRuleResponse(created) });
   });
 
@@ -211,7 +289,7 @@ export function registerRecipientRoutes(
     const user = await readUser(request, options.auth, options.jwtSecret);
     const id = readId(request);
     const rule = validateTimezone(parseBody(alertRuleInputSchema, request.body));
-    const updated = await options.rules.updateAlertRule(id, rule, user.id);
+    const updated = await categoryOperation(options.rules.updateAlertRule(id, rule, user.id));
     if (!updated) throw new HttpError(404, 'That alert rule was not found.');
     return reply.send({ rule: toRuleResponse(updated) });
   });

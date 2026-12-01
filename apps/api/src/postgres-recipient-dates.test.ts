@@ -35,6 +35,11 @@ function repositoryWithAlertRuleCreatedAt(createdAt: unknown): PostgresRecipient
             },
           ],
         }),
+        innerJoin: () => ({
+          innerJoin: () => ({
+            where: async () => [],
+          }),
+        }),
       }),
     }),
   } as unknown as Database;

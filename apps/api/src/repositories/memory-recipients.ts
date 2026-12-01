@@ -1,11 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import type { AlertRuleInput, RecipientInput, TopicSetInput } from '@healthcare/shared';
+import type {
+  AlertRuleInput,
+  KeywordCategoryInput,
+  RecipientInput,
+  TopicSetInput,
+} from '@healthcare/shared';
+import { matchesKeywordCategory } from '../alerts/category-matcher';
 import type { NewsCategory } from '../rss/categories';
 import type { DashboardRepository } from './dashboard';
+import { KeywordCategoryConflictError, KeywordCategoryOwnerError } from './recipients';
 import type {
   AlertPreviewRepository,
   AlertRuleRecord,
   AlertRuleRepository,
+  KeywordCategoryDeleteResult,
+  KeywordCategoryRecord,
   PreviewNewsRecord,
   RecipientRecord,
   RecipientRepository,
@@ -19,12 +28,86 @@ export class MemoryRecipientRepository
   private readonly recipients = new Map<string, RecipientRecord>();
   private readonly rules = new Map<string, AlertRuleRecord>();
   private readonly topicSets = new Map<string, TopicSetRecord>();
+  private readonly keywordCategories = new Map<string, KeywordCategoryRecord>();
   private readonly digestDates = new Map<string, Date>();
 
   constructor(
     private readonly dashboard: DashboardRepository,
     private readonly defaultOwnerUserId = 'test-owner',
   ) {}
+
+  async listKeywordCategories(
+    ownerUserId: string,
+    ids?: string[],
+  ): Promise<KeywordCategoryRecord[]> {
+    const selectedIds = ids ? new Set(ids) : null;
+    return [...this.keywordCategories.values()]
+      .filter(
+        (category) =>
+          category.ownerUserId === ownerUserId && (!selectedIds || selectedIds.has(category.id)),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(cloneKeywordCategory);
+  }
+
+  async createKeywordCategory(
+    input: KeywordCategoryInput,
+    ownerUserId: string,
+  ): Promise<KeywordCategoryRecord> {
+    this.assertUniqueCategoryName(ownerUserId, input.name);
+    const now = new Date();
+    const category: KeywordCategoryRecord = {
+      ...input,
+      keywords: [...input.keywords],
+      id: randomUUID(),
+      ownerUserId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.keywordCategories.set(category.id, category);
+    return cloneKeywordCategory(category);
+  }
+
+  async updateKeywordCategory(
+    id: string,
+    input: KeywordCategoryInput,
+    ownerUserId: string,
+  ): Promise<KeywordCategoryRecord | null> {
+    const current = this.keywordCategories.get(id);
+    if (!current || current.ownerUserId !== ownerUserId) return null;
+    this.assertUniqueCategoryName(ownerUserId, input.name, id);
+    const updated: KeywordCategoryRecord = {
+      ...input,
+      keywords: [...input.keywords],
+      id,
+      ownerUserId,
+      createdAt: current.createdAt,
+      updatedAt: new Date(),
+    };
+    this.keywordCategories.set(id, updated);
+    return cloneKeywordCategory(updated);
+  }
+
+  async deleteKeywordCategory(
+    id: string,
+    ownerUserId: string,
+  ): Promise<KeywordCategoryDeleteResult> {
+    const current = this.keywordCategories.get(id);
+    if (!current || current.ownerUserId !== ownerUserId) return 'not-found';
+    if ([...this.rules.values()].some((rule) => rule.keywordCategoryIds.includes(id))) {
+      return 'referenced';
+    }
+    this.keywordCategories.delete(id);
+    for (const [topicSetId, topicSet] of this.topicSets) {
+      if (topicSet.keywordCategoryIds.includes(id)) {
+        this.topicSets.set(topicSetId, {
+          ...topicSet,
+          keywordCategoryIds: topicSet.keywordCategoryIds.filter((categoryId) => categoryId !== id),
+        });
+      }
+    }
+    return 'deleted';
+  }
 
   async listTopicSets(ownerUserId: string): Promise<TopicSetRecord[]> {
     return [...this.topicSets.values()]
@@ -34,10 +117,13 @@ export class MemoryRecipientRepository
   }
 
   async createTopicSet(input: TopicSetInput, ownerUserId: string): Promise<TopicSetRecord> {
+    const keywordCategoryIds = input.keywordCategoryIds ?? [];
+    this.assertOwnedKeywordCategoryIds(keywordCategoryIds, ownerUserId);
     const now = new Date();
     const record: TopicSetRecord = {
       ...input,
       categoryKeys: [...input.categoryKeys],
+      keywordCategoryIds: [...keywordCategoryIds],
       id: randomUUID(),
       ownerUserId,
       createdAt: now,
@@ -54,9 +140,12 @@ export class MemoryRecipientRepository
   ): Promise<TopicSetRecord | null> {
     const current = this.topicSets.get(id);
     if (!current || current.ownerUserId !== ownerUserId) return null;
+    const keywordCategoryIds = input.keywordCategoryIds ?? [];
+    this.assertOwnedKeywordCategoryIds(keywordCategoryIds, ownerUserId);
     const updated: TopicSetRecord = {
       ...input,
       categoryKeys: [...input.categoryKeys],
+      keywordCategoryIds: [...keywordCategoryIds],
       id,
       ownerUserId,
       createdAt: current.createdAt,
@@ -217,8 +306,11 @@ export class MemoryRecipientRepository
     input: AlertRuleInput,
     ownerUserId = this.defaultOwnerUserId,
   ): Promise<AlertRuleRecord> {
+    const keywordCategoryIds = input.keywordCategoryIds ?? [];
+    this.assertOwnedKeywordCategoryIds(keywordCategoryIds, ownerUserId);
     const record: AlertRuleRecord = {
       ...input,
+      keywordCategoryIds: [...keywordCategoryIds],
       id: randomUUID(),
       ownerUserId,
       createdAt: new Date(),
@@ -234,7 +326,15 @@ export class MemoryRecipientRepository
   ): Promise<AlertRuleRecord | null> {
     const current = this.rules.get(id);
     if (!current || (ownerUserId && current.ownerUserId !== ownerUserId)) return null;
-    const updated = { ...input, id, ownerUserId: current.ownerUserId, createdAt: current.createdAt };
+    const keywordCategoryIds = input.keywordCategoryIds ?? [];
+    this.assertOwnedKeywordCategoryIds(keywordCategoryIds, current.ownerUserId);
+    const updated = {
+      ...input,
+      keywordCategoryIds: [...keywordCategoryIds],
+      id,
+      ownerUserId: current.ownerUserId,
+      createdAt: current.createdAt,
+    };
     this.rules.set(id, updated);
     return updated;
   }
@@ -251,14 +351,20 @@ export class MemoryRecipientRepository
   }
 
   async listPreviewNews(options: {
-    ownerUserId: string;
+    ownerUserId?: string;
     since: Date | null;
     importantOnly: boolean;
     categories: NewsCategory[];
+    keywordCategories: KeywordCategoryRecord[];
+    keywordCategoryItemCategories: NewsCategory[];
     limit: number;
   }): Promise<PreviewNewsRecord[]> {
+    const candidateCategories = [
+      ...new Set([...options.categories, ...options.keywordCategoryItemCategories]),
+    ];
+    if (!candidateCategories.length) return [];
     const pages = await Promise.all(
-      options.categories.map((category) =>
+      candidateCategories.map((category) =>
         this.dashboard.listNews({
           category,
           ownerUserId: options.ownerUserId,
@@ -270,6 +376,14 @@ export class MemoryRecipientRepository
     return pages
       .flatMap((page) => page.items)
       .filter((item) => !options.importantOnly || item.important)
+      .filter(
+        (item) =>
+          options.categories.includes(item.category) ||
+          (options.keywordCategoryItemCategories.includes(item.category) &&
+            options.keywordCategories.some((category) =>
+              matchesKeywordCategory(category, item.headline, item.summary),
+            )),
+      )
       .filter(
         (item) =>
           !options.since ||
@@ -297,6 +411,32 @@ export class MemoryRecipientRepository
   setLastDigestForTest(recipientId: string, at: Date): void {
     this.digestDates.set(recipientId, new Date(at));
   }
+
+  private assertOwnedKeywordCategoryIds(ids: string[], ownerUserId: string): void {
+    const categories = this.keywordCategories;
+    if (
+      ids.some((id) => {
+        const category = categories.get(id);
+        return !category || category.ownerUserId !== ownerUserId;
+      })
+    ) {
+      throw new KeywordCategoryOwnerError();
+    }
+  }
+
+  private assertUniqueCategoryName(ownerUserId: string, name: string, exceptId?: string): void {
+    const normalized = name.toLocaleLowerCase();
+    if (
+      [...this.keywordCategories.values()].some(
+        (category) =>
+          category.id !== exceptId &&
+          category.ownerUserId === ownerUserId &&
+          category.name.toLocaleLowerCase() === normalized,
+      )
+    ) {
+      throw new KeywordCategoryConflictError();
+    }
+  }
 }
 
 function cloneRecipient(recipient: RecipientRecord): RecipientRecord {
@@ -312,7 +452,17 @@ function cloneTopicSet(topicSet: TopicSetRecord): TopicSetRecord {
   return {
     ...topicSet,
     categoryKeys: [...topicSet.categoryKeys],
+    keywordCategoryIds: [...topicSet.keywordCategoryIds],
     createdAt: new Date(topicSet.createdAt),
     updatedAt: new Date(topicSet.updatedAt),
+  };
+}
+
+function cloneKeywordCategory(category: KeywordCategoryRecord): KeywordCategoryRecord {
+  return {
+    ...category,
+    keywords: [...category.keywords],
+    createdAt: new Date(category.createdAt),
+    updatedAt: new Date(category.updatedAt),
   };
 }

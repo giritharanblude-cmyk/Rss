@@ -7,17 +7,57 @@ export const TOPIC_CATEGORIES = NEWS_CATEGORIES.filter(
 );
 export type TopicCategory = (typeof TOPIC_CATEGORIES)[number];
 
+const keywordSchema = z
+  .string()
+  .trim()
+  .min(3, 'Use a keyword or phrase with at least 3 characters.')
+  .max(120)
+  .transform((value) => value.replace(/\s+/g, ' '));
+
+export const keywordCategoryInputSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Enter a category name').max(80),
+    keywords: z.array(keywordSchema).min(1, 'Add at least one keyword or phrase.').max(50),
+  })
+  .refine(
+    (value) =>
+      new Set(value.keywords.map((keyword) => keyword.toLowerCase())).size ===
+      value.keywords.length,
+    { message: 'Choose each keyword only once.' },
+  );
+export type KeywordCategoryInput = z.infer<typeof keywordCategoryInputSchema>;
+
+export const keywordCategorySchema = keywordCategoryInputSchema.safeExtend({
+  id: z.string().uuid(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type KeywordCategory = z.infer<typeof keywordCategorySchema>;
+
+export const keywordCategoryListResponseSchema = z.object({
+  categories: z.array(keywordCategorySchema),
+});
+
+export const keywordCategoryIdsSchema = z
+  .array(z.string().uuid())
+  .max(50)
+  .refine((ids) => new Set(ids).size === ids.length, {
+    message: 'Choose each category only once.',
+  });
+
 export const topicSetInputSchema = z
   .object({
     name: z.string().trim().min(1, 'Enter a topic set name').max(80),
     categoryKeys: z.array(z.enum(TOPIC_CATEGORIES)).max(TOPIC_CATEGORIES.length),
+    keywordCategoryIds: keywordCategoryIdsSchema.optional(),
   })
   .refine((value) => new Set(value.categoryKeys).size === value.categoryKeys.length, {
     message: 'Choose each category only once.',
   });
 export type TopicSetInput = z.infer<typeof topicSetInputSchema>;
 
-export const topicSetSchema = topicSetInputSchema.extend({
+export const topicSetSchema = topicSetInputSchema.safeExtend({
+  keywordCategoryIds: keywordCategoryIdsSchema,
   id: z.string().uuid(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
@@ -92,6 +132,7 @@ export const alertRuleInputSchema = z
     timeLocal: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, 'Use 24-hour HH:MM time'),
     timezone: z.string().trim().min(1).max(80),
     topics: z.array(z.enum(TOPIC_CATEGORIES)).max(TOPIC_CATEGORIES.length),
+    keywordCategoryIds: keywordCategoryIdsSchema.optional(),
     channels: z.array(alertChannelSchema).min(1).max(2),
     active: z.boolean(),
   })
@@ -100,7 +141,8 @@ export const alertRuleInputSchema = z
   });
 export type AlertRuleInput = z.infer<typeof alertRuleInputSchema>;
 
-export const alertRuleSchema = alertRuleInputSchema.extend({
+export const alertRuleSchema = alertRuleInputSchema.safeExtend({
+  keywordCategoryIds: keywordCategoryIdsSchema,
   id: z.string().uuid(),
   createdAt: z.string().datetime(),
 });

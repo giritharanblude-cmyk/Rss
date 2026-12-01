@@ -54,8 +54,24 @@ export class AlertPreviewService {
       };
     }
 
-    const allCategoriesDigest = input.kind === 'digest' && effectiveRule.topics.length === 0;
-    const categories = effectiveRule.topics.length ? effectiveRule.topics : [...NEWS_CATEGORIES];
+    const keywordCategoryIds = effectiveRule.keywordCategoryIds ?? [];
+    const keywordCategories =
+      keywordCategoryIds.length && ownerUserId
+        ? await this.recipients.listKeywordCategories(ownerUserId, keywordCategoryIds)
+        : [];
+    if (keywordCategoryIds.length && keywordCategories.length !== keywordCategoryIds.length) {
+      throw new HttpError(400, 'Choose categories that belong to your account.');
+    }
+
+    const allFixedCategoriesDigest =
+      input.kind === 'digest' &&
+      effectiveRule.topics.length === 0 &&
+      keywordCategoryIds.length === 0;
+    const categories = effectiveRule.topics.length
+      ? effectiveRule.topics
+      : keywordCategoryIds.length
+        ? []
+        : [...NEWS_CATEGORIES];
     const recipients = await this.recipients.listRecipients(undefined, ownerUserId);
     const groups = [];
     for (const recipient of recipients) {
@@ -64,22 +80,32 @@ export class AlertPreviewService {
         effectiveRule.channels.includes(channel),
       );
       if (!channels.length) continue;
-      const recipientCategories: (typeof NEWS_CATEGORIES)[number][] = allCategoriesDigest
+      const recipientCategories: (typeof NEWS_CATEGORIES)[number][] = allFixedCategoriesDigest
         ? recipient.topics.length
           ? [...recipient.topics, 'Uncategorized']
           : categories
         : recipient.topics.filter((category) => categories.includes(category));
-      if (!recipientCategories.length) continue;
+      if (!recipientCategories.length && !keywordCategories.length) continue;
       const since = input.kind === 'digest' ? await this.preview.lastDigestAt(recipient.id) : null;
       const items = await this.preview.listPreviewNews({
         ...(ownerUserId ? { ownerUserId } : {}),
         since,
         importantOnly: input.kind === 'instant',
         categories: recipientCategories,
+        keywordCategories,
+        keywordCategoryItemCategories: recipient.topics.length
+          ? recipient.topics
+          : [...NEWS_CATEGORIES],
         limit: input.limit,
       });
       if (!items.length) continue;
-      const categoryGroups = recipientCategories
+      const displayCategories = [
+        ...recipientCategories,
+        ...items
+          .map((item) => item.category)
+          .filter((category) => !recipientCategories.includes(category)),
+      ];
+      const categoryGroups = displayCategories
         .map((category) => ({
           category,
           items: items
