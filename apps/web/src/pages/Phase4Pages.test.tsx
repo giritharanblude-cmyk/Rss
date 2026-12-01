@@ -111,6 +111,58 @@ describe('Phase 4 pages', () => {
     );
   });
 
+  it('lets a member save an empty topic set and lists it as no categories yet', async () => {
+    const member = { ...user, name: 'Mina', role: 'member' };
+    let topicSets: {
+      id: string;
+      name: string;
+      categoryKeys: string[];
+      createdAt: string;
+      updatedAt: string;
+    }[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === '/api/auth/me') return jsonResponse(200, { user: member });
+      if (path === '/api/topic-sets' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as {
+          name: string;
+          categoryKeys: string[];
+        };
+        topicSets = [
+          {
+            id: '00000000-0000-4000-8000-000000000033',
+            ...body,
+            createdAt: '2026-11-04T08:00:00.000Z',
+            updatedAt: '2026-11-04T08:00:00.000Z',
+          },
+        ];
+        return jsonResponse(201, { topicSet: topicSets[0] });
+      }
+      if (path === '/api/topic-sets') return jsonResponse(200, { topicSets });
+      if (path.startsWith('/api/recipients')) {
+        return jsonResponse(200, { recipients: [], page: 1, pageSize: 25, total: 0 });
+      }
+      return jsonResponse(204, {});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: 'Topic sets' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create topic set' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Mina empty set' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save topic set' }));
+
+    expect(await screen.findByText('No categories yet')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/topic-sets',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ name: 'Mina empty set', categoryKeys: [] }),
+      }),
+    );
+  });
+
   it('shows only topic sets returned for the signed-in member', async () => {
     const member = { ...user, name: 'Mina', role: 'member' };
     const memberSet = {

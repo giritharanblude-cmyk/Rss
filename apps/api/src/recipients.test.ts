@@ -228,6 +228,41 @@ describe('recipient management and public preferences', () => {
     ).toBe(404);
   });
 
+  it('allows both members and the master to save topic sets with no categories', async () => {
+    context = await createTestContext();
+    const member = await seedMember(context.users, {
+      name: 'Mina',
+      email: 'mina@example.test',
+      password: 'member-password-1',
+    });
+    const masterSession = await masterCookie();
+    const memberSession = (
+      await loginAndVerify(context.app, context.email, member.name, 'member-password-1')
+    ).cookie;
+
+    const masterCreated = await context.app.inject({
+      method: 'POST',
+      url: '/api/topic-sets',
+      headers: { cookie: masterSession },
+      payload: { name: 'Master empty set', categoryKeys: [] },
+    });
+    const memberCreated = await context.app.inject({
+      method: 'POST',
+      url: '/api/topic-sets',
+      headers: { cookie: memberSession },
+      payload: { name: 'Member empty set', categoryKeys: [] },
+    });
+
+    expect(masterCreated.statusCode).toBe(201);
+    expect(masterCreated.json()).toMatchObject({
+      topicSet: { name: 'Master empty set', categoryKeys: [] },
+    });
+    expect(memberCreated.statusCode).toBe(201);
+    expect(memberCreated.json()).toMatchObject({
+      topicSet: { name: 'Member empty set', categoryKeys: [] },
+    });
+  });
+
   it('lets members manage only their own recipients and alert rules', async () => {
     context = await createTestContext();
     const masterRecipient = await context.recipients.createRecipient(
