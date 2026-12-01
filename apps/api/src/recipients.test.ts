@@ -528,6 +528,16 @@ describe('alerts and schedule', () => {
     await context.feeds.addNewsForTest(
       {
         sourceId: source.id,
+        headline: 'Hospital funding update',
+        summary: 'A new hospital investment',
+        category: 'Hospitals and industry',
+        publishedAt: now,
+      },
+      now,
+    );
+    await context.feeds.addNewsForTest(
+      {
+        sourceId: source.id,
         headline: 'Older vaccine advisory',
         summary: 'Already delivered',
         category: 'Outbreaks and public health',
@@ -564,6 +574,56 @@ describe('alerts and schedule', () => {
         },
       ],
     });
+
+    const allCategoriesRule = await context.recipients.createAlertRule({
+      ...digestRule,
+      topics: [],
+    });
+    const allCategoriesPreview = await context.app.inject({
+      method: 'POST',
+      url: '/api/alert-rules/preview',
+      headers: { cookie },
+      payload: { kind: 'digest', ruleId: allCategoriesRule.id, limit: 10 },
+    });
+    expect(allCategoriesPreview.statusCode).toBe(200);
+    const allCategoriesResult = allCategoriesPreview.json() as {
+      recipientCount: number;
+      itemCount: number;
+      groups: {
+        recipientName: string;
+        itemsByCategory: { category: string; items: { headline: string }[] }[];
+      }[];
+    };
+    expect(allCategoriesResult.recipientCount).toBe(2);
+    expect(allCategoriesResult.itemCount).toBe(2);
+    expect(
+      allCategoriesResult.groups.map((group) => ({
+        recipientName: group.recipientName,
+        categories: group.itemsByCategory.map((category) => ({
+          category: category.category,
+          headlines: category.items.map((item) => item.headline),
+        })),
+      })),
+    ).toEqual([
+      {
+        recipientName: 'Asha',
+        categories: [
+          {
+            category: 'Outbreaks and public health',
+            headlines: ['Vaccine advisory'],
+          },
+        ],
+      },
+      {
+        recipientName: 'Other topic',
+        categories: [
+          {
+            category: 'Hospitals and industry',
+            headlines: ['Hospital funding update'],
+          },
+        ],
+      },
+    ]);
 
     const instantRule = {
       ...digestRule,

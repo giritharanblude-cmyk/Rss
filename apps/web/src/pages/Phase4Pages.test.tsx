@@ -67,6 +67,16 @@ describe('Phase 4 pages', () => {
         ];
         return jsonResponse(201, { topicSet: topicSets[0] });
       }
+      if (path.startsWith('/api/topic-sets/') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as {
+          name: string;
+          categoryKeys: string[];
+        };
+        topicSets = topicSets.map((topicSet) =>
+          path.endsWith(topicSet.id) ? { ...topicSet, ...body } : topicSet,
+        );
+        return jsonResponse(200, { topicSet: topicSets[0] });
+      }
       if (path.startsWith('/api/topic-sets/') && init?.method === 'DELETE') {
         topicSets = [];
         return jsonResponse(204, {});
@@ -100,6 +110,7 @@ describe('Phase 4 pages', () => {
     const topicForm = screen.getByRole('heading', { name: 'New custom topic' }).closest('form');
     if (!topicForm) throw new Error('Custom topic form was not rendered.');
     fireEvent.click(within(topicForm).getByLabelText('Drugs and approvals'));
+    fireEvent.click(within(topicForm).getByLabelText('Hospitals and industry'));
     fireEvent.click(screen.getByRole('button', { name: 'Save custom topic' }));
 
     expect(await screen.findByRole('heading', { name: 'Mina updates' })).toBeInTheDocument();
@@ -109,9 +120,48 @@ describe('Phase 4 pages', () => {
         method: 'POST',
         body: JSON.stringify({
           name: 'Mina updates',
-          categoryKeys: ['Drugs and approvals'],
+          categoryKeys: ['Drugs and approvals', 'Hospitals and industry'],
         }),
       }),
+    );
+
+    let topicCard = screen.getByRole('heading', { name: 'Mina updates' }).closest('article');
+    if (!topicCard) throw new Error('Custom topic card was not rendered.');
+    fireEvent.click(within(topicCard).getByRole('button', { name: 'Edit' }));
+    const editForm = screen.getByRole('heading', { name: 'Edit custom topic' }).closest('form');
+    if (!editForm) throw new Error('Custom topic edit form was not rendered.');
+    expect(within(editForm).getByLabelText('Drugs and approvals')).toBeChecked();
+    fireEvent.click(within(editForm).getByLabelText('Drugs and approvals'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom topic' }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/topic-sets/00000000-0000-4000-8000-000000000020',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: 'Mina updates',
+            categoryKeys: ['Hospitals and industry'],
+          }),
+        }),
+      ),
+    );
+
+    topicCard = screen.getByRole('heading', { name: 'Mina updates' }).closest('article');
+    if (!topicCard) throw new Error('Updated custom topic card was not rendered.');
+    fireEvent.click(within(topicCard).getByRole('button', { name: 'Edit' }));
+    const clearForm = screen.getByRole('heading', { name: 'Edit custom topic' }).closest('form');
+    if (!clearForm) throw new Error('Custom topic edit form was not rendered.');
+    fireEvent.click(within(clearForm).getByRole('button', { name: 'Clear topic categories' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom topic' }));
+    expect(await screen.findByText('No categories yet')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/topic-sets/00000000-0000-4000-8000-000000000020',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({ name: 'Mina updates', categoryKeys: [] }),
+        }),
+      ),
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
@@ -123,7 +173,7 @@ describe('Phase 4 pages', () => {
     );
   });
 
-  it('lets a member save an empty custom topic but prevents applying it to a rule', async () => {
+  it('allows an empty custom topic and rule to mean all categories', async () => {
     const member = { ...user, name: 'Mina', role: 'member' };
     let topicSets: {
       id: string;
@@ -132,6 +182,7 @@ describe('Phase 4 pages', () => {
       createdAt: string;
       updatedAt: string;
     }[] = [];
+    let savedRule: Record<string, unknown> | null = null;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
       if (path === '/api/auth/me') return jsonResponse(200, { user: member });
@@ -150,8 +201,24 @@ describe('Phase 4 pages', () => {
         ];
         return jsonResponse(201, { topicSet: topicSets[0] });
       }
+      if (path.startsWith('/api/alert-rules') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        savedRule = {
+          ...body,
+          id: '00000000-0000-4000-8000-000000000034',
+          createdAt: '2026-11-04T08:00:00.000Z',
+        };
+        return jsonResponse(201, { rule: savedRule });
+      }
       if (path === '/api/topic-sets') return jsonResponse(200, { topicSets });
-      if (path.startsWith('/api/alert-rules')) return jsonResponse(200, { rules: [], total: 0 });
+      if (path.startsWith('/api/alert-rules')) {
+        return jsonResponse(200, {
+          rules: savedRule ? [savedRule] : [],
+          page: 1,
+          pageSize: 25,
+          total: savedRule ? 1 : 0,
+        });
+      }
       if (path.startsWith('/api/recipients')) {
         return jsonResponse(200, { recipients: [], page: 1, pageSize: 25, total: 0 });
       }
@@ -170,10 +237,38 @@ describe('Phase 4 pages', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save custom topic' }));
 
     expect(await screen.findByText('No categories yet')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Apply to current rule' })).toBeDisabled();
-    expect(
-      screen.getByText('This custom topic has no categories and cannot be applied to a rule.'),
-    ).toBeInTheDocument();
+    const emptyTopic = screen.getByRole('heading', { name: 'Mina empty topic' }).closest('article');
+    if (!emptyTopic) throw new Error('Empty custom topic card was not rendered.');
+    const ruleForm = screen.getByRole('heading', { name: 'New alert rule' }).closest('form');
+    if (!ruleForm) throw new Error('Alert rule form was not rendered.');
+    const hospitalCategory = within(ruleForm).getByLabelText('Hospitals and industry');
+    fireEvent.click(hospitalCategory);
+    expect(hospitalCategory).toBeChecked();
+    fireEvent.click(within(ruleForm).getByRole('button', { name: 'Clear rule categories' }));
+    expect(hospitalCategory).not.toBeChecked();
+    fireEvent.click(hospitalCategory);
+    fireEvent.click(within(emptyTopic).getByRole('button', { name: 'Apply to current rule' }));
+    expect(hospitalCategory).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/alert-rules',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            kind: 'digest',
+            daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+            timeLocal: '08:00',
+            timezone: 'Asia/Kolkata',
+            topics: [],
+            channels: ['email'],
+            active: true,
+          }),
+        }),
+      );
+    });
+    expect(await screen.findByText('Topics: All categories · Channels: email')).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/topic-sets',
       expect.objectContaining({
@@ -555,9 +650,8 @@ describe('Phase 4 pages', () => {
       .getByRole('heading', { name: 'Empty custom topic' })
       .closest('article');
     if (!emptyTopic) throw new Error('Empty custom topic card was not rendered.');
-    expect(
-      within(emptyTopic).getByRole('button', { name: 'Apply to current rule' }),
-    ).toBeDisabled();
+    expect(within(emptyTopic).getByRole('button', { name: 'Apply to current rule' })).toBeEnabled();
+    expect(screen.queryByText(/cannot be applied to a rule/i)).not.toBeInTheDocument();
     expect(
       screen.getByText(/rules keep a snapshot of the categories you apply/i),
     ).toBeInTheDocument();

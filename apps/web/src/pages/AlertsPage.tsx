@@ -153,7 +153,6 @@ export function AlertsPage() {
   }
 
   function applyTopicSet(topicSet: TopicSet) {
-    if (!topicSet.categoryKeys.length) return;
     updateList('topics', [...topicSet.categoryKeys]);
     setError(null);
   }
@@ -282,8 +281,9 @@ export function AlertsPage() {
             <div>
               <h2 id="topics-heading">Topics</h2>
               <p className="form-hint">
-                Custom topics are labels for fixed categories; keywords are not matched. Rules keep
-                a snapshot of the categories you apply.
+                Custom topics are labels for fixed categories; keywords are not matched. Empty
+                category lists mean all categories in a rule. Rules keep a snapshot of the
+                categories you apply.
               </p>
             </div>
             {!topicSetFormOpen ? (
@@ -346,6 +346,15 @@ export function AlertsPage() {
                       {category}
                     </label>
                   ))}
+                  <button
+                    type="button"
+                    className="button-secondary"
+                    onClick={() =>
+                      setTopicSetValues((current) => ({ ...current, categoryKeys: [] }))
+                    }
+                  >
+                    Clear topic categories
+                  </button>
                 </fieldset>
                 <div className="source-form-actions">
                   <button type="submit" disabled={saveTopicSet.isPending}>
@@ -369,7 +378,6 @@ export function AlertsPage() {
                     <button
                       type="button"
                       className="button-secondary"
-                      disabled={!topicSet.categoryKeys.length}
                       onClick={() => applyTopicSet(topicSet)}
                     >
                       Apply to current rule
@@ -379,7 +387,7 @@ export function AlertsPage() {
                       className="button-secondary"
                       onClick={() => editTopicSet(topicSet)}
                     >
-                      Rename
+                      Edit
                     </button>
                     <button
                       type="button"
@@ -389,11 +397,6 @@ export function AlertsPage() {
                       Delete
                     </button>
                   </div>
-                  {!topicSet.categoryKeys.length ? (
-                    <p className="form-hint" role="note">
-                      This custom topic has no categories and cannot be applied to a rule.
-                    </p>
-                  ) : null}
                 </article>
               ))}
             </div>
@@ -459,6 +462,13 @@ export function AlertsPage() {
                 {topic}
               </label>
             ))}
+            <button
+              type="button"
+              className="button-secondary"
+              onClick={() => updateList('topics', [])}
+            >
+              Clear rule categories
+            </button>
           </fieldset>
           <fieldset className="topic-options">
             <legend>Channels</legend>
