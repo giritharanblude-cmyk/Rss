@@ -131,4 +131,53 @@ describe('owner-scoped topic presets', () => {
     expect(invalid.statusCode).toBe(400);
     expect(duplicate.statusCode).toBe(400);
   });
+
+  it('keeps a rule’s category snapshot when its custom topic is deleted', async () => {
+    context = await createTestContext();
+    const member = await seedMember(context.users, {
+      name: 'Mina',
+      email: 'mina@example.test',
+      password: 'member-password-1',
+    });
+    const memberCookie = await login(member.name, 'member-password-1');
+    const topicSet = await context.app.inject({
+      method: 'POST',
+      url: '/api/topic-sets',
+      headers: { cookie: memberCookie },
+      payload: { name: 'Hospital updates', categoryKeys: ['Hospitals and industry'] },
+    });
+    const rule = await context.app.inject({
+      method: 'POST',
+      url: '/api/alert-rules',
+      headers: { cookie: memberCookie },
+      payload: {
+        kind: 'digest',
+        daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        timeLocal: '09:00',
+        timezone: 'Asia/Kolkata',
+        topics: ['Hospitals and industry'],
+        channels: ['email'],
+        active: true,
+      },
+    });
+    expect(topicSet.statusCode).toBe(201);
+    expect(rule.statusCode).toBe(201);
+
+    const topicSetId = (topicSet.json() as { topicSet: { id: string } }).topicSet.id;
+    const deleted = await context.app.inject({
+      method: 'DELETE',
+      url: `/api/topic-sets/${topicSetId}`,
+      headers: { cookie: memberCookie },
+    });
+    const rules = await context.app.inject({
+      method: 'GET',
+      url: '/api/alert-rules',
+      headers: { cookie: memberCookie },
+    });
+
+    expect(deleted.statusCode).toBe(204);
+    expect((rules.json() as { rules: { topics: string[] }[] }).rules[0]?.topics).toEqual([
+      'Hospitals and industry',
+    ]);
+  });
 });

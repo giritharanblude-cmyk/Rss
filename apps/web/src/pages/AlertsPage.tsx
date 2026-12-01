@@ -4,11 +4,15 @@ import { Navigate } from 'react-router-dom';
 import {
   TOPIC_CATEGORIES,
   alertRuleInputSchema,
+  topicSetInputSchema,
   type AlertRule,
   type AlertRuleInput,
+  type TopicCategory,
+  type TopicSet,
+  type TopicSetInput,
 } from '@healthcare/shared';
 import { api, ApiError, type AlertPreview } from '../api/client';
-import { listTopicSets } from '../api/topic-sets';
+import { createTopicSet, deleteTopicSet, listTopicSets, updateTopicSet } from '../api/topic-sets';
 import { AppHeader } from '../components/AppHeader';
 import { LoadingState } from '../components/LoadingState';
 import { Toast } from '../components/Toast';
@@ -25,6 +29,7 @@ const defaultRule: AlertRuleInput = {
   channels: ['email'],
   active: true,
 };
+const blankTopicSet: TopicSetInput = { name: '', categoryKeys: [] };
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 function messageOf(error: unknown): string {
@@ -50,19 +55,32 @@ export function AlertsPage() {
   });
   const [values, setValues] = useState<AlertRuleInput>(defaultRule);
   const [editing, setEditing] = useState<string | null>(null);
-  const [selectedTopicSetId, setSelectedTopicSetId] = useState('');
+  const [topicSetFormOpen, setTopicSetFormOpen] = useState(false);
+  const [editingTopicSetId, setEditingTopicSetId] = useState<string | null>(null);
+  const [topicSetValues, setTopicSetValues] = useState<TopicSetInput>(blankTopicSet);
+  const [topicSetError, setTopicSetError] = useState<string | null>(null);
   const [limit, setLimit] = useState(10);
   const [preview, setPreview] = useState<AlertPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const refresh = () => client.invalidateQueries({ queryKey: ['alert-rules'] });
+  const refreshTopicSets = () =>
+    client.invalidateQueries({ queryKey: ['topic-sets', me.data?.user.id] });
+  const saveTopicSet = useMutation({
+    mutationFn: ({ id, input }: { id: string | null; input: TopicSetInput }) =>
+      id ? updateTopicSet(id, input) : createTopicSet(input),
+    onSuccess: refreshTopicSets,
+  });
+  const removeTopicSet = useMutation({
+    mutationFn: deleteTopicSet,
+    onSuccess: refreshTopicSets,
+  });
   const save = useMutation({
     mutationFn: () =>
       editing ? api.updateAlertRule(editing, values) : api.createAlertRule(values),
     onSuccess: async () => {
       await refresh();
       setEditing(null);
-      setSelectedTopicSetId('');
       setValues(defaultRule);
       setPreview(null);
       setNotice('Alert rule saved.');
@@ -126,7 +144,6 @@ export function AlertsPage() {
   }
 
   function toggleTopic(topic: AlertRuleInput['topics'][number]) {
-    setSelectedTopicSetId('');
     updateList(
       'topics',
       values.topics.includes(topic)
@@ -135,22 +152,63 @@ export function AlertsPage() {
     );
   }
 
-  function applyTopicSet(id: string) {
-    const topicSet = topicSets.data?.find((value) => value.id === id);
-    if (!topicSet) {
-      setSelectedTopicSetId('');
-      return;
-    }
-    if (!topicSet.categoryKeys.length) {
-      setSelectedTopicSetId('');
-      setError(
-        'This topic set has no categories and cannot be applied. No selected rule topics means all categories.',
-      );
-      return;
-    }
-    setSelectedTopicSetId(id);
+  function applyTopicSet(topicSet: TopicSet) {
+    if (!topicSet.categoryKeys.length) return;
     updateList('topics', [...topicSet.categoryKeys]);
     setError(null);
+  }
+
+  function editTopicSet(topicSet: TopicSet) {
+    setEditingTopicSetId(topicSet.id);
+    setTopicSetValues({ name: topicSet.name, categoryKeys: [...topicSet.categoryKeys] });
+    setTopicSetFormOpen(true);
+    setTopicSetError(null);
+  }
+
+  function toggleTopicSetCategory(category: TopicCategory) {
+    setTopicSetValues((current) => ({
+      ...current,
+      categoryKeys: current.categoryKeys.includes(category)
+        ? current.categoryKeys.filter((value) => value !== category)
+        : [...current.categoryKeys, category],
+    }));
+  }
+
+  async function submitTopicSet(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const parsed = topicSetInputSchema.safeParse(topicSetValues);
+    if (!parsed.success) {
+      setTopicSetError(parsed.error.issues[0]?.message ?? 'Check the custom topic details.');
+      return;
+    }
+    setTopicSetError(null);
+    try {
+      await saveTopicSet.mutateAsync({ id: editingTopicSetId, input: parsed.data });
+      setTopicSetValues(blankTopicSet);
+      setEditingTopicSetId(null);
+      setTopicSetFormOpen(false);
+      setNotice(editingTopicSetId ? 'Custom topic updated.' : 'Custom topic created.');
+    } catch (caught) {
+      setTopicSetError(messageOf(caught));
+    }
+  }
+
+  function cancelTopicSetForm() {
+    setTopicSetFormOpen(false);
+    setEditingTopicSetId(null);
+    setTopicSetValues(blankTopicSet);
+    setTopicSetError(null);
+  }
+
+  async function removeTopicSetById(topicSet: TopicSet) {
+    if (!window.confirm(`Delete the "${topicSet.name}" custom topic?`)) return;
+    setTopicSetError(null);
+    try {
+      await removeTopicSet.mutateAsync(topicSet.id);
+      setNotice('Custom topic deleted.');
+    } catch (caught) {
+      setTopicSetError(messageOf(caught));
+    }
   }
 
   function toggleChannel(channel: 'email' | 'whatsapp') {
@@ -202,7 +260,6 @@ export function AlertsPage() {
   function editRule(rule: AlertRule) {
     const { id, createdAt: _createdAt, ...input } = rule;
     setEditing(id);
-    setSelectedTopicSetId('');
     setValues(input);
     setPreview(null);
   }
@@ -220,6 +277,128 @@ export function AlertsPage() {
           </div>
         </div>
         <Toast message={notice} onDismiss={() => setNotice(null)} />
+        <section className="settings-section" aria-labelledby="topics-heading">
+          <div className="section-heading">
+            <div>
+              <h2 id="topics-heading">Topics</h2>
+              <p className="form-hint">
+                Custom topics are labels for fixed categories; keywords are not matched. Rules keep
+                a snapshot of the categories you apply.
+              </p>
+            </div>
+            {!topicSetFormOpen ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setTopicSetValues(blankTopicSet);
+                  setEditingTopicSetId(null);
+                  setTopicSetError(null);
+                  setTopicSetFormOpen(true);
+                }}
+              >
+                Add custom topic
+              </button>
+            ) : null}
+          </div>
+          <section aria-labelledby="default-topics-heading">
+            <h3 id="default-topics-heading">Default topics</h3>
+            <ul>
+              {TOPIC_CATEGORIES.map((category) => (
+                <li key={category}>{category}</li>
+              ))}
+            </ul>
+          </section>
+          <section aria-labelledby="custom-topics-heading">
+            <h3 id="custom-topics-heading">Custom topics</h3>
+            {topicSetError ? (
+              <p className="banner banner-error" role="alert">
+                {topicSetError}
+              </p>
+            ) : null}
+            {topicSets.isLoading ? <LoadingState label="Loading custom topics…" /> : null}
+            {topicSets.isError ? (
+              <p className="banner banner-error" role="alert">
+                Custom topics could not be loaded.
+              </p>
+            ) : null}
+            {topicSetFormOpen ? (
+              <form className="source-form" onSubmit={(event) => void submitTopicSet(event)}>
+                <h4>{editingTopicSetId ? 'Edit custom topic' : 'New custom topic'}</h4>
+                <label htmlFor="custom-topic-name">Custom topic name</label>
+                <input
+                  id="custom-topic-name"
+                  value={topicSetValues.name}
+                  maxLength={80}
+                  onChange={(event) =>
+                    setTopicSetValues({ ...topicSetValues, name: event.target.value })
+                  }
+                  required
+                />
+                <fieldset className="topic-options">
+                  <legend>Fixed categories</legend>
+                  {TOPIC_CATEGORIES.map((category) => (
+                    <label className="check-option" key={category}>
+                      <input
+                        type="checkbox"
+                        checked={topicSetValues.categoryKeys.includes(category)}
+                        onChange={() => toggleTopicSetCategory(category)}
+                      />
+                      {category}
+                    </label>
+                  ))}
+                </fieldset>
+                <div className="source-form-actions">
+                  <button type="submit" disabled={saveTopicSet.isPending}>
+                    {saveTopicSet.isPending ? 'Saving…' : 'Save custom topic'}
+                  </button>
+                  <button type="button" className="button-secondary" onClick={cancelTopicSetForm}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : null}
+            {topicSets.data?.length === 0 ? (
+              <p className="empty-state">No custom topics saved yet.</p>
+            ) : null}
+            <div className="source-list">
+              {topicSets.data?.map((topicSet) => (
+                <article className="source-card" key={topicSet.id}>
+                  <h4>{topicSet.name}</h4>
+                  <p>{topicSet.categoryKeys.join(', ') || 'No categories yet'}</p>
+                  <div className="source-actions">
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      disabled={!topicSet.categoryKeys.length}
+                      onClick={() => applyTopicSet(topicSet)}
+                    >
+                      Apply to current rule
+                    </button>
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      onClick={() => editTopicSet(topicSet)}
+                    >
+                      Rename
+                    </button>
+                    <button
+                      type="button"
+                      className="button-danger"
+                      onClick={() => void removeTopicSetById(topicSet)}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                  {!topicSet.categoryKeys.length ? (
+                    <p className="form-hint" role="note">
+                      This custom topic has no categories and cannot be applied to a rule.
+                    </p>
+                  ) : null}
+                </article>
+              ))}
+            </div>
+          </section>
+        </section>
         {error ? (
           <p className="banner banner-error" role="alert">
             {error}
@@ -268,43 +447,6 @@ export function AlertsPage() {
             onChange={(event) => updateList('timezone', event.target.value)}
             placeholder="Asia/Kolkata"
           />
-          <label htmlFor="alert-topic-set">Copy categories from a topic set</label>
-          <select
-            id="alert-topic-set"
-            value={selectedTopicSetId}
-            disabled={topicSets.isLoading || topicSets.isError || !topicSets.data?.length}
-            onChange={(event) => applyTopicSet(event.target.value)}
-          >
-            <option value="">Choose a topic set</option>
-            {topicSets.data?.map((topicSet) => (
-              <option
-                key={topicSet.id}
-                value={topicSet.id}
-                disabled={topicSet.categoryKeys.length === 0}
-              >
-                {topicSet.name}
-                {topicSet.categoryKeys.length === 0 ? ' (no categories; cannot be used)' : ''}
-              </option>
-            ))}
-          </select>
-          <p className="form-hint">
-            Choosing a set copies its categories into this rule. Later changes to the set will not
-            change the saved rule.
-          </p>
-          {topicSets.data?.length === 0 ? (
-            <p className="form-hint">No topic sets saved yet. Create one on the Recipients page.</p>
-          ) : null}
-          {topicSets.data?.some((topicSet) => topicSet.categoryKeys.length === 0) ? (
-            <p className="form-hint" role="note">
-              Topic sets with no categories cannot be applied; an empty rule topic list means all
-              categories.
-            </p>
-          ) : null}
-          {topicSets.isError ? (
-            <p className="banner banner-error" role="alert">
-              Topic sets could not be loaded. You can still choose categories below.
-            </p>
-          ) : null}
           <fieldset className="topic-options">
             <legend>Topics (none selected means all categories)</legend>
             {TOPIC_CATEGORIES.map((topic) => (
@@ -360,7 +502,6 @@ export function AlertsPage() {
                 className="button-secondary"
                 onClick={() => {
                   setEditing(null);
-                  setSelectedTopicSetId('');
                   setValues(defaultRule);
                 }}
               >
