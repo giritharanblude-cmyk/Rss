@@ -80,6 +80,8 @@ async function createNewsForOwner(
   ownerUserId: string,
   id: string,
   category: 'Drugs and approvals' | 'Uncategorized' = 'Drugs and approvals',
+  headline = 'Unmatched topic advisory',
+  summary = 'Guidance',
 ) {
   const source = await context.feeds.createSource(
     {
@@ -97,8 +99,8 @@ async function createNewsForOwner(
   const item = {
     id,
     sourceId: source.id,
-    headline: 'Unmatched topic advisory',
-    summary: 'Guidance',
+    headline,
+    summary,
     link: 'https://owner-news.example.test/advisory',
     category,
     publishedAt: context.clock.now(),
@@ -298,10 +300,9 @@ describe('delivery pipeline', () => {
       context.master.id,
     );
     expect(accountRecipient).not.toBeNull();
-    await context.recipients.updateTopicsByToken(
-      accountRecipient!.unsubscribeToken,
-      [item.category],
-    );
+    await context.recipients.updateTopicsByToken(accountRecipient!.unsubscribeToken, [
+      item.category,
+    ]);
     expect(await context.deliveryService.queueForNewItems([item], context.master.id)).toBe(0);
 
     await context.deliveryService.runPending();
@@ -400,10 +401,7 @@ describe('delivery pipeline', () => {
       'Agreed',
       context.master.id,
     );
-    const item = await createNewsForOwner(
-      member.id,
-      '00000000-0000-4000-8000-000000000125',
-    );
+    const item = await createNewsForOwner(member.id, '00000000-0000-4000-8000-000000000125');
 
     const response = await context.app.inject({
       method: 'POST',
@@ -640,6 +638,74 @@ describe('delivery pipeline', () => {
     expect(itemIds).not.toContain(uncategorizedItem.id);
   });
 
+  it('uses the owner keyword category to include only matching items in a digest', async () => {
+    context = await createTestContext();
+    const member = await seedMember(context.users, {
+      name: 'Mina',
+      email: 'mina@example.test',
+      password: 'member-password-1',
+    });
+    const category = await context.recipients.createKeywordCategory(
+      { name: 'Sports', keywords: ['cricket'] },
+      member.id,
+    );
+    const recipient = await context.recipients.createRecipient(
+      {
+        name: 'Mina recipient',
+        whatsappE164: null,
+        email: 'mina-recipient@example.test',
+        topics: ['Drugs and approvals'],
+        channel: 'email',
+      },
+      'b'.repeat(64),
+      member.id,
+    );
+    await context.recipients.setConsent(
+      recipient.id,
+      'granted',
+      context.clock.now(),
+      'Agreed',
+      member.id,
+    );
+    const matchingItem = await createNewsForOwner(
+      member.id,
+      '00000000-0000-4000-8000-000000000131',
+      'Drugs and approvals',
+      'Cricket league announces its schedule',
+    );
+    const nonmatchingItem = await createNewsForOwner(
+      member.id,
+      '00000000-0000-4000-8000-000000000132',
+      'Drugs and approvals',
+      'Esports league announces its schedule',
+    );
+    const rule = await context.recipients.createAlertRule(
+      {
+        kind: 'digest',
+        daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        timeLocal: '00:00',
+        timezone: 'UTC',
+        topics: [],
+        keywordCategoryIds: [category.id],
+        channels: ['email'],
+        active: true,
+      },
+      member.id,
+    );
+
+    const preview = await buildDigestPreview(rule.id, member.id);
+    const itemIds = preview.groups.flatMap((group) =>
+      group.itemsByCategory.flatMap((categoryGroup) =>
+        categoryGroup.items.map((entry) => entry.id),
+      ),
+    );
+
+    expect(preview.groups).toHaveLength(1);
+    expect(preview.groups[0]?.recipientId).toBe(recipient.id);
+    expect(itemIds).toContain(matchingItem.id);
+    expect(itemIds).not.toContain(nonmatchingItem.id);
+  });
+
   it('includes Uncategorized items for an all-categories digest with an empty-topics recipient', async () => {
     context = await createTestContext();
     const item = await createNewsForOwner(
@@ -681,9 +747,7 @@ describe('delivery pipeline', () => {
     const log = vi.spyOn(console, 'info').mockImplementation(() => {});
     const { recipient } = await setupEmailDelivery();
     const rule = await createDailyDigestRule(context.master.id);
-    const baseTime = new Date(
-      Math.max(context.clock.now().getTime(), rule.createdAt.getTime()),
-    );
+    const baseTime = new Date(Math.max(context.clock.now().getTime(), rule.createdAt.getTime()));
     const occurrence = nextUtcMidnightAfter(baseTime);
     advanceClockTo(new Date(occurrence.getTime() + 60_000));
     const dateKey = occurrence.toISOString().slice(0, 10);
@@ -750,9 +814,7 @@ describe('delivery pipeline', () => {
     const rule = await createDailyDigestRule(context.master.id);
     const occurrence = nextUtcMidnightAfter(rule.createdAt);
     advanceClockTo(new Date(occurrence.getTime() + 60_000));
-    const service = createDigestDeliveryService(
-      () => context.clock.now().toISOString() as never,
-    );
+    const service = createDigestDeliveryService(() => context.clock.now().toISOString() as never);
 
     expect(await service.scheduleDigests()).toBe(1);
     const queued = (await context.deliveries.list({ page: 1, pageSize: 10 })).items[0];
@@ -765,8 +827,8 @@ describe('delivery pipeline', () => {
     const occurrence = nextUtcMidnightAfter(rule.createdAt);
     advanceClockTo(new Date(occurrence.getTime() + 60_000));
     let clockCalls = 0;
-    const service = createDigestDeliveryService(
-      () => (++clockCalls === 1 ? context.clock.now() : 'invalid timestamp' as never),
+    const service = createDigestDeliveryService(() =>
+      ++clockCalls === 1 ? context.clock.now() : ('invalid timestamp' as never),
     );
     const enqueue = vi.spyOn(context.deliveries, 'enqueueIfNew');
 
@@ -778,9 +840,7 @@ describe('delivery pipeline', () => {
     const log = vi.spyOn(console, 'info').mockImplementation(() => {});
     context = await createTestContext();
     const rule = await createDailyDigestRule(context.master.id);
-    const baseTime = new Date(
-      Math.max(context.clock.now().getTime(), rule.createdAt.getTime()),
-    );
+    const baseTime = new Date(Math.max(context.clock.now().getTime(), rule.createdAt.getTime()));
     const occurrence = nextUtcMidnightAfter(baseTime);
     advanceClockTo(new Date(occurrence.getTime() + 60_000));
 
@@ -793,9 +853,7 @@ describe('delivery pipeline', () => {
   it('catches up only the most recent occurrence after a long outage', async () => {
     const { recipient } = await setupEmailDelivery();
     const rule = await createDailyDigestRule(context.master.id);
-    const baseTime = new Date(
-      Math.max(context.clock.now().getTime(), rule.createdAt.getTime()),
-    );
+    const baseTime = new Date(Math.max(context.clock.now().getTime(), rule.createdAt.getTime()));
     const firstOccurrence = nextUtcMidnightAfter(baseTime);
     const now = new Date(firstOccurrence.getTime() + 5 * 24 * 60 * 60 * 1000 + 60_000);
     advanceClockTo(now);
@@ -816,9 +874,7 @@ describe('delivery pipeline', () => {
   it('does not catch up a digest while its rule is disabled', async () => {
     await setupEmailDelivery();
     const rule = await createDailyDigestRule(context.master.id, false);
-    const baseTime = new Date(
-      Math.max(context.clock.now().getTime(), rule.createdAt.getTime()),
-    );
+    const baseTime = new Date(Math.max(context.clock.now().getTime(), rule.createdAt.getTime()));
     const occurrence = nextUtcMidnightAfter(baseTime);
     advanceClockTo(new Date(occurrence.getTime() + 60_000));
 
@@ -936,9 +992,7 @@ describe('delivery pipeline', () => {
       createdAt: new Date('2026-11-01T00:01:00.000Z'),
     };
 
-    expect(
-      mostRecentDigestOccurrence(rule, new Date('2026-11-01T23:59:00.000Z')),
-    ).toBeNull();
+    expect(mostRecentDigestOccurrence(rule, new Date('2026-11-01T23:59:00.000Z'))).toBeNull();
   });
 
   it('resolves nonexistent and repeated local times using the agreed DST policy', () => {

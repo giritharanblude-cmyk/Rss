@@ -4,14 +4,23 @@ import { Navigate } from 'react-router-dom';
 import {
   TOPIC_CATEGORIES,
   alertRuleInputSchema,
+  keywordCategoryInputSchema,
   topicSetInputSchema,
   type AlertRule,
   type AlertRuleInput,
+  type KeywordCategory,
+  type KeywordCategoryInput,
   type TopicCategory,
   type TopicSet,
   type TopicSetInput,
 } from '@healthcare/shared';
 import { api, ApiError, type AlertPreview } from '../api/client';
+import {
+  createKeywordCategory,
+  deleteKeywordCategory,
+  listKeywordCategories,
+  updateKeywordCategory,
+} from '../api/keyword-categories';
 import { createTopicSet, deleteTopicSet, listTopicSets, updateTopicSet } from '../api/topic-sets';
 import { AppHeader } from '../components/AppHeader';
 import { LoadingState } from '../components/LoadingState';
@@ -30,6 +39,7 @@ const defaultRule: AlertRuleInput = {
   active: true,
 };
 const blankTopicSet: TopicSetInput = { name: '', categoryKeys: [] };
+const blankKeywordCategory: KeywordCategoryInput = { name: '', keywords: [] };
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 function messageOf(error: unknown): string {
@@ -53,12 +63,24 @@ export function AlertsPage() {
     retry: false,
     enabled: Boolean(me.data),
   });
+  const keywordCategories = useQuery({
+    queryKey: ['keyword-categories', me.data?.user.id],
+    queryFn: listKeywordCategories,
+    retry: false,
+    enabled: Boolean(me.data),
+  });
   const [values, setValues] = useState<AlertRuleInput>(defaultRule);
   const [editing, setEditing] = useState<string | null>(null);
   const [topicSetFormOpen, setTopicSetFormOpen] = useState(false);
   const [editingTopicSetId, setEditingTopicSetId] = useState<string | null>(null);
   const [topicSetValues, setTopicSetValues] = useState<TopicSetInput>(blankTopicSet);
   const [topicSetError, setTopicSetError] = useState<string | null>(null);
+  const [keywordCategoryFormOpen, setKeywordCategoryFormOpen] = useState(false);
+  const [editingKeywordCategoryId, setEditingKeywordCategoryId] = useState<string | null>(null);
+  const [keywordCategoryValues, setKeywordCategoryValues] =
+    useState<KeywordCategoryInput>(blankKeywordCategory);
+  const [keywordCategoryWords, setKeywordCategoryWords] = useState('');
+  const [keywordCategoryError, setKeywordCategoryError] = useState<string | null>(null);
   const [limit, setLimit] = useState(10);
   const [preview, setPreview] = useState<AlertPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,6 +88,8 @@ export function AlertsPage() {
   const refresh = () => client.invalidateQueries({ queryKey: ['alert-rules'] });
   const refreshTopicSets = () =>
     client.invalidateQueries({ queryKey: ['topic-sets', me.data?.user.id] });
+  const refreshKeywordCategories = () =>
+    client.invalidateQueries({ queryKey: ['keyword-categories', me.data?.user.id] });
   const saveTopicSet = useMutation({
     mutationFn: ({ id, input }: { id: string | null; input: TopicSetInput }) =>
       id ? updateTopicSet(id, input) : createTopicSet(input),
@@ -74,6 +98,15 @@ export function AlertsPage() {
   const removeTopicSet = useMutation({
     mutationFn: deleteTopicSet,
     onSuccess: refreshTopicSets,
+  });
+  const saveKeywordCategory = useMutation({
+    mutationFn: ({ id, input }: { id: string | null; input: KeywordCategoryInput }) =>
+      id ? updateKeywordCategory(id, input) : createKeywordCategory(input),
+    onSuccess: refreshKeywordCategories,
+  });
+  const removeKeywordCategory = useMutation({
+    mutationFn: deleteKeywordCategory,
+    onSuccess: refreshKeywordCategories,
   });
   const save = useMutation({
     mutationFn: () =>
@@ -207,6 +240,76 @@ export function AlertsPage() {
       setNotice('Custom topic deleted.');
     } catch (caught) {
       setTopicSetError(messageOf(caught));
+    }
+  }
+
+  function toggleKeywordCategory(id: string) {
+    const selected = values.keywordCategoryIds ?? [];
+    updateList(
+      'keywordCategoryIds',
+      selected.includes(id) ? selected.filter((value) => value !== id) : [...selected, id],
+    );
+  }
+
+  function editKeywordCategory(category: KeywordCategory) {
+    setEditingKeywordCategoryId(category.id);
+    setKeywordCategoryValues({ name: category.name, keywords: [...category.keywords] });
+    setKeywordCategoryWords(category.keywords.join('\n'));
+    setKeywordCategoryError(null);
+    setKeywordCategoryFormOpen(true);
+  }
+
+  async function submitKeywordCategory(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const parsed = keywordCategoryInputSchema.safeParse({
+      ...keywordCategoryValues,
+      keywords: keywordCategoryWords
+        .split(/\r?\n/)
+        .map((keyword) => keyword.trim())
+        .filter(Boolean),
+    });
+    if (!parsed.success) {
+      setKeywordCategoryError(
+        parsed.error.issues[0]?.message ?? 'Check the category name and keywords.',
+      );
+      return;
+    }
+    setKeywordCategoryError(null);
+    try {
+      await saveKeywordCategory.mutateAsync({
+        id: editingKeywordCategoryId,
+        input: parsed.data,
+      });
+      setKeywordCategoryFormOpen(false);
+      setEditingKeywordCategoryId(null);
+      setKeywordCategoryValues(blankKeywordCategory);
+      setKeywordCategoryWords('');
+      setNotice(editingKeywordCategoryId ? 'Keyword category updated.' : 'Keyword category added.');
+    } catch (caught) {
+      setKeywordCategoryError(messageOf(caught));
+    }
+  }
+
+  function cancelKeywordCategoryForm() {
+    setKeywordCategoryFormOpen(false);
+    setEditingKeywordCategoryId(null);
+    setKeywordCategoryValues(blankKeywordCategory);
+    setKeywordCategoryWords('');
+    setKeywordCategoryError(null);
+  }
+
+  async function deleteKeywordCategoryById(category: KeywordCategory) {
+    if (!window.confirm(`Delete "${category.name}"?`)) return;
+    setKeywordCategoryError(null);
+    try {
+      await removeKeywordCategory.mutateAsync(category.id);
+      updateList(
+        'keywordCategoryIds',
+        (values.keywordCategoryIds ?? []).filter((id) => id !== category.id),
+      );
+      setNotice('Keyword category deleted.');
+    } catch (caught) {
+      setKeywordCategoryError(messageOf(caught));
     }
   }
 
@@ -402,6 +505,110 @@ export function AlertsPage() {
             </div>
           </section>
         </section>
+        <section className="settings-section" aria-labelledby="keyword-categories-heading">
+          <div className="section-heading">
+            <div>
+              <h2 id="keyword-categories-heading">Keyword categories</h2>
+              <p className="form-hint">
+                These match whole words or phrases in a news headline or summary at preview and
+                alert time. They do not change the fixed classifier.
+              </p>
+            </div>
+            {!keywordCategoryFormOpen ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setKeywordCategoryValues(blankKeywordCategory);
+                  setKeywordCategoryWords('');
+                  setEditingKeywordCategoryId(null);
+                  setKeywordCategoryError(null);
+                  setKeywordCategoryFormOpen(true);
+                }}
+              >
+                Add keyword category
+              </button>
+            ) : null}
+          </div>
+          {keywordCategoryError ? (
+            <p className="banner banner-error" role="alert">
+              {keywordCategoryError}
+            </p>
+          ) : null}
+          {keywordCategories.isLoading ? (
+            <LoadingState label="Loading keyword categories…" />
+          ) : null}
+          {keywordCategories.isError ? (
+            <p className="banner banner-error" role="alert">
+              Keyword categories could not be loaded.
+            </p>
+          ) : null}
+          {keywordCategoryFormOpen ? (
+            <form className="source-form" onSubmit={(event) => void submitKeywordCategory(event)}>
+              <h3>{editingKeywordCategoryId ? 'Edit keyword category' : 'New keyword category'}</h3>
+              <label htmlFor="keyword-category-name">Category name</label>
+              <input
+                id="keyword-category-name"
+                value={keywordCategoryValues.name}
+                maxLength={80}
+                onChange={(event) =>
+                  setKeywordCategoryValues({ ...keywordCategoryValues, name: event.target.value })
+                }
+                required
+              />
+              <label htmlFor="keyword-category-keywords">Keywords or phrases (one per line)</label>
+              <textarea
+                id="keyword-category-keywords"
+                value={keywordCategoryWords}
+                onChange={(event) => setKeywordCategoryWords(event.target.value)}
+                rows={5}
+                required
+              />
+              <p className="form-hint">
+                Each keyword must be at least 3 characters. Matching is case-insensitive and uses
+                whole words or phrases.
+              </p>
+              <div className="source-form-actions">
+                <button type="submit" disabled={saveKeywordCategory.isPending}>
+                  {saveKeywordCategory.isPending ? 'Saving…' : 'Save keyword category'}
+                </button>
+                <button
+                  type="button"
+                  className="button-secondary"
+                  onClick={cancelKeywordCategoryForm}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : null}
+          {keywordCategories.data?.length === 0 ? (
+            <p className="empty-state">No keyword categories saved yet.</p>
+          ) : null}
+          <div className="source-list">
+            {keywordCategories.data?.map((category) => (
+              <article className="source-card" key={category.id}>
+                <h3>{category.name}</h3>
+                <p>Keywords: {category.keywords.join(', ')}</p>
+                <div className="source-actions">
+                  <button
+                    type="button"
+                    className="button-secondary"
+                    onClick={() => editKeywordCategory(category)}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="button-danger"
+                    onClick={() => void deleteKeywordCategoryById(category)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
         {error ? (
           <p className="banner banner-error" role="alert">
             {error}
@@ -451,7 +658,9 @@ export function AlertsPage() {
             placeholder="Asia/Kolkata"
           />
           <fieldset className="topic-options">
-            <legend>Topics (none selected means all categories)</legend>
+            <legend>
+              Fixed topics (none selected means all categories if no keyword category is selected)
+            </legend>
             {TOPIC_CATEGORIES.map((topic) => (
               <label className="check-option" key={topic}>
                 <input
@@ -468,6 +677,34 @@ export function AlertsPage() {
               onClick={() => updateList('topics', [])}
             >
               Clear rule categories
+            </button>
+          </fieldset>
+          <fieldset className="topic-options">
+            <legend>Keyword categories</legend>
+            <p className="form-hint">
+              Selected categories add items whose headlines or summaries match their keywords. With
+              no keyword categories selected, empty fixed topics keep the existing all-categories
+              rule behavior.
+            </p>
+            {keywordCategories.data?.map((category) => (
+              <label className="check-option" key={category.id}>
+                <input
+                  type="checkbox"
+                  checked={(values.keywordCategoryIds ?? []).includes(category.id)}
+                  onChange={() => toggleKeywordCategory(category.id)}
+                />
+                {category.name}
+              </label>
+            ))}
+            {keywordCategories.data?.length === 0 ? (
+              <p className="empty-state">Add a keyword category above to use it in a rule.</p>
+            ) : null}
+            <button
+              type="button"
+              className="button-secondary"
+              onClick={() => updateList('keywordCategoryIds', [])}
+            >
+              Clear keyword categories
             </button>
           </fieldset>
           <fieldset className="topic-options">
@@ -555,9 +792,25 @@ export function AlertsPage() {
                 </span>
               </div>
               <p>
-                Topics: {rule.topics.join(', ') || 'All categories'} · Channels:{' '}
-                {rule.channels.join(', ')}
+                Topics:{' '}
+                {rule.topics.join(', ') ||
+                  (rule.keywordCategoryIds?.length
+                    ? 'Keyword categories only'
+                    : 'All categories')}{' '}
+                · Channels: {rule.channels.join(', ')}
               </p>
+              {rule.keywordCategoryIds?.length ? (
+                <p>
+                  Keyword categories:{' '}
+                  {rule.keywordCategoryIds
+                    .map(
+                      (id) =>
+                        keywordCategories.data?.find((category) => category.id === id)?.name ??
+                        'Unknown category',
+                    )
+                    .join(', ')}
+                </p>
+              ) : null}
               <div className="source-actions">
                 <button type="button" className="button-secondary" onClick={() => editRule(rule)}>
                   Edit

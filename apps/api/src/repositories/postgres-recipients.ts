@@ -3,21 +3,36 @@ import { and, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from 'drizzle
 import {
   TOPIC_CATEGORIES,
   type AlertRuleInput,
+  type KeywordCategoryInput,
   type RecipientInput,
   type TopicSetInput,
 } from '@healthcare/shared';
 import type { Database } from '../db/client';
-import { alertRules, deliveries, newsItems, recipients, sources, topicSets } from '../db/schema';
+import {
+  alertRuleKeywordCategories,
+  alertRules,
+  deliveries,
+  keywordCategories,
+  newsItems,
+  recipients,
+  sources,
+  topicSetKeywordCategories,
+  topicSets,
+} from '../db/schema';
+import { postgresKeywordPattern } from '../alerts/category-matcher';
 import {
   decryptRecipientContact,
   encryptRecipientContact,
   validateSettingsEncryptionKey,
 } from '../settings/secrets';
 import type { NewsCategory } from '../rss/categories';
+import { KeywordCategoryConflictError, KeywordCategoryOwnerError } from './recipients';
 import type {
   AlertPreviewRepository,
   AlertRuleRecord,
   AlertRuleRepository,
+  KeywordCategoryDeleteResult,
+  KeywordCategoryRecord,
   PreviewNewsRecord,
   RecipientRecord,
   RecipientRepository,
@@ -28,6 +43,7 @@ import { accountDeliveryRecipientNote } from './recipients';
 type RecipientRow = typeof recipients.$inferSelect;
 type AlertRuleRow = typeof alertRules.$inferSelect;
 type TopicSetRow = typeof topicSets.$inferSelect;
+type KeywordCategoryRow = typeof keywordCategories.$inferSelect;
 
 function normalizeTimestamp(value: unknown, label: string): Date {
   const date =
@@ -42,12 +58,24 @@ function normalizeTimestamp(value: unknown, label: string): Date {
   return date;
 }
 
-function toTopicSet(row: TopicSetRow): TopicSetRecord {
+function toKeywordCategory(row: KeywordCategoryRow): KeywordCategoryRecord {
+  return {
+    id: row.id,
+    ownerUserId: row.ownerUserId,
+    name: row.name,
+    keywords: [...row.keywords],
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toTopicSet(row: TopicSetRow, keywordCategoryIds: string[] = []): TopicSetRecord {
   return {
     id: row.id,
     ownerUserId: row.ownerUserId,
     name: row.name,
     categoryKeys: TOPIC_CATEGORIES.filter((category) => row.categoryKeys.includes(category)),
+    keywordCategoryIds,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -72,7 +100,7 @@ function toRecipient(row: RecipientRow, encryptionKey: string): RecipientRecord 
   };
 }
 
-function toAlertRule(row: AlertRuleRow): AlertRuleRecord {
+function toAlertRule(row: AlertRuleRow, keywordCategoryIds: string[] = []): AlertRuleRecord {
   return {
     id: row.id,
     ownerUserId: row.ownerUserId,
@@ -81,12 +109,21 @@ function toAlertRule(row: AlertRuleRow): AlertRuleRecord {
     timeLocal: row.timeLocal,
     timezone: row.timezone,
     topics: TOPIC_CATEGORIES.filter((topic) => row.topics.includes(topic)),
+    keywordCategoryIds,
     channels: row.channels.filter(
       (channel): channel is 'email' | 'whatsapp' => channel === 'email' || channel === 'whatsapp',
     ),
     active: row.active,
     createdAt: normalizeTimestamp(row.createdAt, 'Alert rule createdAt'),
   };
+}
+
+function isKeywordCategoryNameConflict(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { code?: unknown; constraint?: unknown };
+  return (
+    candidate.code === '23505' && candidate.constraint === 'keyword_categories_owner_name_unique'
+  );
 }
 
 export class PostgresRecipientRepository
@@ -99,27 +136,160 @@ export class PostgresRecipientRepository
     validateSettingsEncryptionKey(encryptionKey);
   }
 
+  async listKeywordCategories(
+    ownerUserId: string,
+    ids?: string[],
+  ): Promise<KeywordCategoryRecord[]> {
+    if (ids?.length === 0) return [];
+    const rows = await this.db
+      .select()
+      .from(keywordCategories)
+      .where(
+        and(
+          eq(keywordCategories.ownerUserId, ownerUserId),
+          ...(ids ? [inArray(keywordCategories.id, ids)] : []),
+        ),
+      )
+      .orderBy(keywordCategories.name);
+    return rows.map(toKeywordCategory);
+  }
+
+  async createKeywordCategory(
+    input: KeywordCategoryInput,
+    ownerUserId: string,
+  ): Promise<KeywordCategoryRecord> {
+    try {
+      const rows = await this.db
+        .insert(keywordCategories)
+        .values({ ...input, ownerUserId, keywords: [...input.keywords] })
+        .returning();
+      const row = rows[0];
+      if (!row) throw new Error('Keyword category was not created');
+      return toKeywordCategory(row);
+    } catch (error) {
+      if (isKeywordCategoryNameConflict(error)) throw new KeywordCategoryConflictError();
+      throw error;
+    }
+  }
+
+  async updateKeywordCategory(
+    id: string,
+    input: KeywordCategoryInput,
+    ownerUserId: string,
+  ): Promise<KeywordCategoryRecord | null> {
+    try {
+      const rows = await this.db
+        .update(keywordCategories)
+        .set({ ...input, keywords: [...input.keywords], updatedAt: new Date() })
+        .where(and(eq(keywordCategories.id, id), eq(keywordCategories.ownerUserId, ownerUserId)))
+        .returning();
+      return rows[0] ? toKeywordCategory(rows[0]) : null;
+    } catch (error) {
+      if (isKeywordCategoryNameConflict(error)) throw new KeywordCategoryConflictError();
+      throw error;
+    }
+  }
+
+  async deleteKeywordCategory(
+    id: string,
+    ownerUserId: string,
+  ): Promise<KeywordCategoryDeleteResult> {
+    return this.db.transaction(async (tx) => {
+      const category = await tx
+        .select({ id: keywordCategories.id })
+        .from(keywordCategories)
+        .where(and(eq(keywordCategories.id, id), eq(keywordCategories.ownerUserId, ownerUserId)))
+        .limit(1)
+        .for('update');
+      if (!category[0]) return 'not-found';
+
+      const references = await tx
+        .select({ alertRuleId: alertRuleKeywordCategories.alertRuleId })
+        .from(alertRuleKeywordCategories)
+        .where(eq(alertRuleKeywordCategories.keywordCategoryId, id))
+        .limit(1);
+      if (references[0]) return 'referenced';
+
+      const deleted = await tx
+        .delete(keywordCategories)
+        .where(and(eq(keywordCategories.id, id), eq(keywordCategories.ownerUserId, ownerUserId)))
+        .returning({ id: keywordCategories.id });
+      return deleted.length ? 'deleted' : 'not-found';
+    });
+  }
+
   async listTopicSets(ownerUserId: string): Promise<TopicSetRecord[]> {
     const rows = await this.db
       .select()
       .from(topicSets)
       .where(eq(topicSets.ownerUserId, ownerUserId))
       .orderBy(topicSets.name);
-    return rows.map(toTopicSet);
+    if (!rows.length) return [];
+    const links = await this.db
+      .select({
+        topicSetId: topicSetKeywordCategories.topicSetId,
+        keywordCategoryId: topicSetKeywordCategories.keywordCategoryId,
+      })
+      .from(topicSetKeywordCategories)
+      .innerJoin(
+        keywordCategories,
+        eq(topicSetKeywordCategories.keywordCategoryId, keywordCategories.id),
+      )
+      .where(
+        and(
+          inArray(
+            topicSetKeywordCategories.topicSetId,
+            rows.map((row) => row.id),
+          ),
+          eq(keywordCategories.ownerUserId, ownerUserId),
+        ),
+      );
+    const idsByTopicSet = new Map<string, string[]>();
+    for (const link of links) {
+      const ids = idsByTopicSet.get(link.topicSetId) ?? [];
+      ids.push(link.keywordCategoryId);
+      idsByTopicSet.set(link.topicSetId, ids);
+    }
+    return rows.map((row) => toTopicSet(row, idsByTopicSet.get(row.id) ?? []));
   }
 
   async createTopicSet(input: TopicSetInput, ownerUserId: string): Promise<TopicSetRecord> {
-    const rows = await this.db
-      .insert(topicSets)
-      .values({
-        ...input,
-        ownerUserId,
-        categoryKeys: [...input.categoryKeys],
-      })
-      .returning();
-    const row = rows[0];
-    if (!row) throw new Error('Topic set was not created');
-    return toTopicSet(row);
+    const keywordCategoryIds = input.keywordCategoryIds ?? [];
+    return this.db.transaction(async (tx) => {
+      if (keywordCategoryIds.length) {
+        const owned = await tx
+          .select({ id: keywordCategories.id })
+          .from(keywordCategories)
+          .where(
+            and(
+              eq(keywordCategories.ownerUserId, ownerUserId),
+              inArray(keywordCategories.id, keywordCategoryIds),
+            ),
+          );
+        if (owned.length !== new Set(keywordCategoryIds).size) {
+          throw new KeywordCategoryOwnerError();
+        }
+      }
+      const rows = await tx
+        .insert(topicSets)
+        .values({
+          name: input.name,
+          ownerUserId,
+          categoryKeys: [...input.categoryKeys],
+        })
+        .returning();
+      const row = rows[0];
+      if (!row) throw new Error('Topic set was not created');
+      if (keywordCategoryIds.length) {
+        await tx.insert(topicSetKeywordCategories).values(
+          keywordCategoryIds.map((keywordCategoryId) => ({
+            topicSetId: row.id,
+            keywordCategoryId,
+          })),
+        );
+      }
+      return toTopicSet(row, [...keywordCategoryIds]);
+    });
   }
 
   async updateTopicSet(
@@ -127,16 +297,46 @@ export class PostgresRecipientRepository
     input: TopicSetInput,
     ownerUserId: string,
   ): Promise<TopicSetRecord | null> {
-    const rows = await this.db
-      .update(topicSets)
-      .set({
-        ...input,
-        categoryKeys: [...input.categoryKeys],
-        updatedAt: new Date(),
-      })
-      .where(and(eq(topicSets.id, id), eq(topicSets.ownerUserId, ownerUserId)))
-      .returning();
-    return rows[0] ? toTopicSet(rows[0]) : null;
+    const keywordCategoryIds = input.keywordCategoryIds ?? [];
+    return this.db.transaction(async (tx) => {
+      if (keywordCategoryIds.length) {
+        const owned = await tx
+          .select({ id: keywordCategories.id })
+          .from(keywordCategories)
+          .where(
+            and(
+              eq(keywordCategories.ownerUserId, ownerUserId),
+              inArray(keywordCategories.id, keywordCategoryIds),
+            ),
+          );
+        if (owned.length !== new Set(keywordCategoryIds).size) {
+          throw new KeywordCategoryOwnerError();
+        }
+      }
+      const rows = await tx
+        .update(topicSets)
+        .set({
+          name: input.name,
+          categoryKeys: [...input.categoryKeys],
+          updatedAt: new Date(),
+        })
+        .where(and(eq(topicSets.id, id), eq(topicSets.ownerUserId, ownerUserId)))
+        .returning();
+      const row = rows[0];
+      if (!row) return null;
+      await tx
+        .delete(topicSetKeywordCategories)
+        .where(eq(topicSetKeywordCategories.topicSetId, id));
+      if (keywordCategoryIds.length) {
+        await tx.insert(topicSetKeywordCategories).values(
+          keywordCategoryIds.map((keywordCategoryId) => ({
+            topicSetId: id,
+            keywordCategoryId,
+          })),
+        );
+      }
+      return toTopicSet(row, [...keywordCategoryIds]);
+    });
   }
 
   async deleteTopicSet(id: string, ownerUserId: string): Promise<boolean> {
@@ -172,7 +372,10 @@ export class PostgresRecipientRepository
       .select()
       .from(recipients)
       .where(
-        and(eq(recipients.id, id), ...(ownerUserId ? [eq(recipients.ownerUserId, ownerUserId)] : [])),
+        and(
+          eq(recipients.id, id),
+          ...(ownerUserId ? [eq(recipients.ownerUserId, ownerUserId)] : []),
+        ),
       )
       .limit(1);
     return rows[0] ? toRecipient(rows[0], this.encryptionKey) : null;
@@ -297,7 +500,10 @@ export class PostgresRecipientRepository
         topics: [...input.topics],
       })
       .where(
-        and(eq(recipients.id, id), ...(ownerUserId ? [eq(recipients.ownerUserId, ownerUserId)] : [])),
+        and(
+          eq(recipients.id, id),
+          ...(ownerUserId ? [eq(recipients.ownerUserId, ownerUserId)] : []),
+        ),
       )
       .returning();
     return rows[0] ? toRecipient(rows[0], this.encryptionKey) : null;
@@ -318,7 +524,10 @@ export class PostgresRecipientRepository
         consentNote: status === 'pending' ? null : note,
       })
       .where(
-        and(eq(recipients.id, id), ...(ownerUserId ? [eq(recipients.ownerUserId, ownerUserId)] : [])),
+        and(
+          eq(recipients.id, id),
+          ...(ownerUserId ? [eq(recipients.ownerUserId, ownerUserId)] : []),
+        ),
       )
       .returning();
     return rows[0] ? toRecipient(rows[0], this.encryptionKey) : null;
@@ -328,7 +537,10 @@ export class PostgresRecipientRepository
     const rows = await this.db
       .delete(recipients)
       .where(
-        and(eq(recipients.id, id), ...(ownerUserId ? [eq(recipients.ownerUserId, ownerUserId)] : [])),
+        and(
+          eq(recipients.id, id),
+          ...(ownerUserId ? [eq(recipients.ownerUserId, ownerUserId)] : []),
+        ),
       )
       .returning({ id: recipients.id });
     return rows.length === 1;
@@ -352,23 +564,78 @@ export class PostgresRecipientRepository
       .from(alertRules)
       .where(ownerUserId ? eq(alertRules.ownerUserId, ownerUserId) : undefined)
       .orderBy(alertRules.createdAt);
-    return rows.map(toAlertRule);
+    if (!rows.length) return [];
+    const links = await this.db
+      .select({
+        alertRuleId: alertRuleKeywordCategories.alertRuleId,
+        keywordCategoryId: alertRuleKeywordCategories.keywordCategoryId,
+      })
+      .from(alertRuleKeywordCategories)
+      .innerJoin(alertRules, eq(alertRuleKeywordCategories.alertRuleId, alertRules.id))
+      .innerJoin(
+        keywordCategories,
+        eq(alertRuleKeywordCategories.keywordCategoryId, keywordCategories.id),
+      )
+      .where(
+        and(
+          inArray(
+            alertRuleKeywordCategories.alertRuleId,
+            rows.map((row) => row.id),
+          ),
+          eq(keywordCategories.ownerUserId, alertRules.ownerUserId),
+        ),
+      );
+    const idsByRule = new Map<string, string[]>();
+    for (const link of links) {
+      const ids = idsByRule.get(link.alertRuleId) ?? [];
+      ids.push(link.keywordCategoryId);
+      idsByRule.set(link.alertRuleId, ids);
+    }
+    return rows.map((row) => toAlertRule(row, idsByRule.get(row.id) ?? []));
   }
 
   async createAlertRule(input: AlertRuleInput, ownerUserId: string): Promise<AlertRuleRecord> {
-    const rows = await this.db
-      .insert(alertRules)
-      .values({
-        ...input,
-        ownerUserId,
-        daysOfWeek: [...input.daysOfWeek],
-        topics: [...input.topics],
-        channels: [...input.channels],
-      })
-      .returning();
-    const row = rows[0];
-    if (!row) throw new Error('Alert rule was not created');
-    return toAlertRule(row);
+    const keywordCategoryIds = input.keywordCategoryIds ?? [];
+    return this.db.transaction(async (tx) => {
+      if (keywordCategoryIds.length) {
+        const owned = await tx
+          .select({ id: keywordCategories.id })
+          .from(keywordCategories)
+          .where(
+            and(
+              eq(keywordCategories.ownerUserId, ownerUserId),
+              inArray(keywordCategories.id, keywordCategoryIds),
+            ),
+          );
+        if (owned.length !== new Set(keywordCategoryIds).size) {
+          throw new KeywordCategoryOwnerError();
+        }
+      }
+      const rows = await tx
+        .insert(alertRules)
+        .values({
+          kind: input.kind,
+          ownerUserId,
+          daysOfWeek: [...input.daysOfWeek],
+          timeLocal: input.timeLocal,
+          timezone: input.timezone,
+          topics: [...input.topics],
+          channels: [...input.channels],
+          active: input.active,
+        })
+        .returning();
+      const row = rows[0];
+      if (!row) throw new Error('Alert rule was not created');
+      if (keywordCategoryIds.length) {
+        await tx.insert(alertRuleKeywordCategories).values(
+          keywordCategoryIds.map((keywordCategoryId) => ({
+            alertRuleId: row.id,
+            keywordCategoryId,
+          })),
+        );
+      }
+      return toAlertRule(row, [...keywordCategoryIds]);
+    });
   }
 
   async updateAlertRule(
@@ -376,26 +643,71 @@ export class PostgresRecipientRepository
     input: AlertRuleInput,
     ownerUserId?: string,
   ): Promise<AlertRuleRecord | null> {
-    const rows = await this.db
-      .update(alertRules)
-      .set({
-        ...input,
-        daysOfWeek: [...input.daysOfWeek],
-        topics: [...input.topics],
-        channels: [...input.channels],
-      })
-      .where(
-        and(eq(alertRules.id, id), ...(ownerUserId ? [eq(alertRules.ownerUserId, ownerUserId)] : [])),
-      )
-      .returning();
-    return rows[0] ? toAlertRule(rows[0]) : null;
+    const keywordCategoryIds = input.keywordCategoryIds ?? [];
+    return this.db.transaction(async (tx) => {
+      const current = await tx
+        .select({ id: alertRules.id, ownerUserId: alertRules.ownerUserId })
+        .from(alertRules)
+        .where(
+          and(
+            eq(alertRules.id, id),
+            ...(ownerUserId ? [eq(alertRules.ownerUserId, ownerUserId)] : []),
+          ),
+        )
+        .limit(1);
+      if (!current[0]) return null;
+      if (keywordCategoryIds.length) {
+        const owned = await tx
+          .select({ id: keywordCategories.id })
+          .from(keywordCategories)
+          .where(
+            and(
+              eq(keywordCategories.ownerUserId, current[0].ownerUserId),
+              inArray(keywordCategories.id, keywordCategoryIds),
+            ),
+          );
+        if (owned.length !== new Set(keywordCategoryIds).size) {
+          throw new KeywordCategoryOwnerError();
+        }
+      }
+      const rows = await tx
+        .update(alertRules)
+        .set({
+          kind: input.kind,
+          daysOfWeek: [...input.daysOfWeek],
+          timeLocal: input.timeLocal,
+          timezone: input.timezone,
+          topics: [...input.topics],
+          channels: [...input.channels],
+          active: input.active,
+        })
+        .where(eq(alertRules.id, id))
+        .returning();
+      const row = rows[0];
+      if (!row) return null;
+      await tx
+        .delete(alertRuleKeywordCategories)
+        .where(eq(alertRuleKeywordCategories.alertRuleId, id));
+      if (keywordCategoryIds.length) {
+        await tx.insert(alertRuleKeywordCategories).values(
+          keywordCategoryIds.map((keywordCategoryId) => ({
+            alertRuleId: id,
+            keywordCategoryId,
+          })),
+        );
+      }
+      return toAlertRule(row, [...keywordCategoryIds]);
+    });
   }
 
   async deleteAlertRule(id: string, ownerUserId?: string): Promise<boolean> {
     const rows = await this.db
       .delete(alertRules)
       .where(
-        and(eq(alertRules.id, id), ...(ownerUserId ? [eq(alertRules.ownerUserId, ownerUserId)] : [])),
+        and(
+          eq(alertRules.id, id),
+          ...(ownerUserId ? [eq(alertRules.ownerUserId, ownerUserId)] : []),
+        ),
       )
       .returning({ id: alertRules.id });
     return rows.length === 1;
@@ -417,16 +729,38 @@ export class PostgresRecipientRepository
   }
 
   async listPreviewNews(options: {
-    ownerUserId: string;
+    ownerUserId?: string;
     since: Date | null;
     importantOnly: boolean;
     categories: NewsCategory[];
+    keywordCategories: KeywordCategoryRecord[];
+    keywordCategoryItemCategories: NewsCategory[];
     limit: number;
   }): Promise<PreviewNewsRecord[]> {
-    if (!options.categories.length) return [];
+    const keywordMatches = options.keywordCategories.flatMap((category) =>
+      category.keywords.map((keyword) => {
+        const pattern = postgresKeywordPattern(keyword);
+        return or(
+          sql`${newsItems.headline} ~* ${pattern}`,
+          sql`${newsItems.summary} ~* ${pattern}`,
+        )!;
+      }),
+    );
+    const matchConditions = [
+      ...(options.categories.length ? [inArray(newsItems.category, options.categories)] : []),
+      ...(options.keywordCategoryItemCategories.length && keywordMatches.length
+        ? [
+            and(
+              inArray(newsItems.category, options.keywordCategoryItemCategories),
+              or(...keywordMatches)!,
+            )!,
+          ]
+        : []),
+    ];
+    if (!matchConditions.length) return [];
     const conditions = [
       isNull(newsItems.duplicateOf),
-      inArray(newsItems.category, options.categories),
+      or(...matchConditions)!,
       ...(options.importantOnly ? [eq(newsItems.important, true)] : []),
       ...(options.since
         ? [

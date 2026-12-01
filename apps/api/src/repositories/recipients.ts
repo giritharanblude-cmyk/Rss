@@ -1,7 +1,36 @@
-import type { AlertRuleInput, RecipientInput, TopicSetInput } from '@healthcare/shared';
+import type {
+  AlertRuleInput,
+  KeywordCategoryInput,
+  RecipientInput,
+  TopicSetInput,
+} from '@healthcare/shared';
 import type { NewsCategory } from '../rss/categories';
 
-export type TopicSetRecord = TopicSetInput & {
+export type KeywordCategoryRecord = KeywordCategoryInput & {
+  id: string;
+  ownerUserId: string;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+export type KeywordCategoryDeleteResult = 'deleted' | 'not-found' | 'referenced';
+
+export class KeywordCategoryOwnerError extends Error {
+  constructor() {
+    super('Choose categories that belong to your account.');
+    this.name = 'KeywordCategoryOwnerError';
+  }
+}
+
+export class KeywordCategoryConflictError extends Error {
+  constructor() {
+    super('A category with this name already exists.');
+    this.name = 'KeywordCategoryConflictError';
+  }
+}
+
+export type TopicSetRecord = Omit<TopicSetInput, 'keywordCategoryIds'> & {
+  keywordCategoryIds: string[];
   id: string;
   ownerUserId: string;
   createdAt: Date;
@@ -20,7 +49,8 @@ export type RecipientRecord = RecipientInput & {
 
 export const accountDeliveryRecipientNote = 'Manual delivery to account owner';
 
-export type AlertRuleRecord = AlertRuleInput & {
+export type AlertRuleRecord = Omit<AlertRuleInput, 'keywordCategoryIds'> & {
+  keywordCategoryIds: string[];
   id: string;
   ownerUserId: string;
   createdAt: Date;
@@ -39,6 +69,17 @@ export type PreviewNewsRecord = {
 };
 
 export type RecipientRepository = {
+  listKeywordCategories(ownerUserId: string, ids?: string[]): Promise<KeywordCategoryRecord[]>;
+  createKeywordCategory(
+    input: KeywordCategoryInput,
+    ownerUserId: string,
+  ): Promise<KeywordCategoryRecord>;
+  updateKeywordCategory(
+    id: string,
+    input: KeywordCategoryInput,
+    ownerUserId: string,
+  ): Promise<KeywordCategoryRecord | null>;
+  deleteKeywordCategory(id: string, ownerUserId: string): Promise<KeywordCategoryDeleteResult>;
   listTopicSets(ownerUserId: string): Promise<TopicSetRecord[]>;
   createTopicSet(input: TopicSetInput, ownerUserId: string): Promise<TopicSetRecord>;
   updateTopicSet(
@@ -99,6 +140,8 @@ export type AlertPreviewRepository = {
     since: Date | null;
     importantOnly: boolean;
     categories: NewsCategory[];
+    keywordCategories: KeywordCategoryRecord[];
+    keywordCategoryItemCategories: NewsCategory[];
     limit: number;
   }): Promise<PreviewNewsRecord[]>;
 };

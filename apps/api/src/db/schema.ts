@@ -87,26 +87,30 @@ export const otpCodes = pgTable(
   (table) => [index('otp_codes_user_purpose_idx').on(table.userId, table.purpose)],
 );
 
-export const sources = pgTable('sources', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  ownerUserId: uuid('owner_user_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  name: text('name').notNull(),
-  website: text('website').notNull(),
-  rssUrl: text('rss_url').notNull(),
-  mode: sourceMode('mode').notNull().default('all'),
-  topics: text('topics').array().notNull().default([]),
-  region: text('region'),
-  intervalMinutes: integer('interval_minutes').notNull().default(60),
-  active: boolean('active').notNull().default(true),
-  lastFetchedAt: timestamp('last_fetched_at', { withTimezone: true }),
-  lastStatus: text('last_status'),
-  lastErrorMessage: text('last_error_message'),
-  etag: text('etag'),
-  lastModified: text('last_modified'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [index('sources_owner_user_id_idx').on(table.ownerUserId)]);
+export const sources = pgTable(
+  'sources',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    ownerUserId: uuid('owner_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    website: text('website').notNull(),
+    rssUrl: text('rss_url').notNull(),
+    mode: sourceMode('mode').notNull().default('all'),
+    topics: text('topics').array().notNull().default([]),
+    region: text('region'),
+    intervalMinutes: integer('interval_minutes').notNull().default(60),
+    active: boolean('active').notNull().default(true),
+    lastFetchedAt: timestamp('last_fetched_at', { withTimezone: true }),
+    lastStatus: text('last_status'),
+    lastErrorMessage: text('last_error_message'),
+    etag: text('etag'),
+    lastModified: text('last_modified'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('sources_owner_user_id_idx').on(table.ownerUserId)],
+);
 
 export const newsItems = pgTable(
   'news_items',
@@ -175,6 +179,46 @@ export const topicSets = pgTable(
   (table) => [index('topic_sets_owner_user_id_idx').on(table.ownerUserId)],
 );
 
+export const keywordCategories = pgTable(
+  'keyword_categories',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    ownerUserId: uuid('owner_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    keywords: text('keywords').array().notNull().default([]),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('keyword_categories_owner_user_id_idx').on(table.ownerUserId),
+    uniqueIndex('keyword_categories_owner_name_unique').on(
+      table.ownerUserId,
+      sql`lower(${table.name})`,
+    ),
+  ],
+);
+
+export const topicSetKeywordCategories = pgTable(
+  'topic_set_keyword_categories',
+  {
+    topicSetId: uuid('topic_set_id')
+      .notNull()
+      .references(() => topicSets.id, { onDelete: 'cascade' }),
+    keywordCategoryId: uuid('keyword_category_id')
+      .notNull()
+      .references(() => keywordCategories.id, { onDelete: 'cascade' }),
+  },
+  (table) => [
+    uniqueIndex('topic_set_keyword_categories_unique').on(
+      table.topicSetId,
+      table.keywordCategoryId,
+    ),
+    index('topic_set_keyword_categories_category_id_idx').on(table.keywordCategoryId),
+  ],
+);
+
 export const alertRules = pgTable(
   'alert_rules',
   {
@@ -192,6 +236,25 @@ export const alertRules = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index('alert_rules_owner_user_id_idx').on(table.ownerUserId)],
+);
+
+export const alertRuleKeywordCategories = pgTable(
+  'alert_rule_keyword_categories',
+  {
+    alertRuleId: uuid('alert_rule_id')
+      .notNull()
+      .references(() => alertRules.id, { onDelete: 'cascade' }),
+    keywordCategoryId: uuid('keyword_category_id')
+      .notNull()
+      .references(() => keywordCategories.id, { onDelete: 'restrict' }),
+  },
+  (table) => [
+    uniqueIndex('alert_rule_keyword_categories_unique').on(
+      table.alertRuleId,
+      table.keywordCategoryId,
+    ),
+    index('alert_rule_keyword_categories_category_id_idx').on(table.keywordCategoryId),
+  ],
 );
 
 export const deliveries = pgTable(
