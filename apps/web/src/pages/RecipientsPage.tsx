@@ -460,7 +460,7 @@ export function RecipientsPage() {
             {topicSets.data?.map((topicSet) => (
               <article className="source-card" key={topicSet.id}>
                 <h3>{topicSet.name}</h3>
-                <p>{topicSet.categoryKeys.join(', ') || 'No categories selected'}</p>
+                <p>{topicSet.categoryKeys.join(', ') || 'No categories yet'}</p>
                 <div className="source-actions">
                   <button
                     type="button"
