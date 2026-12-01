@@ -29,6 +29,19 @@ type RecipientRow = typeof recipients.$inferSelect;
 type AlertRuleRow = typeof alertRules.$inferSelect;
 type TopicSetRow = typeof topicSets.$inferSelect;
 
+function normalizeTimestamp(value: unknown, label: string): Date {
+  const date =
+    value instanceof Date
+      ? new Date(value.getTime())
+      : typeof value === 'string' || typeof value === 'number'
+        ? new Date(value)
+        : null;
+  if (!date || !Number.isFinite(date.getTime())) {
+    throw new TypeError(`${label} must be a valid timestamp.`);
+  }
+  return date;
+}
+
 function toTopicSet(row: TopicSetRow): TopicSetRecord {
   return {
     id: row.id,
@@ -72,7 +85,7 @@ function toAlertRule(row: AlertRuleRow): AlertRuleRecord {
       (channel): channel is 'email' | 'whatsapp' => channel === 'email' || channel === 'whatsapp',
     ),
     active: row.active,
-    createdAt: row.createdAt,
+    createdAt: normalizeTimestamp(row.createdAt, 'Alert rule createdAt'),
   };
 }
 
@@ -390,7 +403,7 @@ export class PostgresRecipientRepository
 
   async lastDigestAt(recipientId: string): Promise<Date | null> {
     const rows = await this.db
-      .select({ at: sql<Date | null>`max(${deliveries.sentAt})` })
+      .select({ at: sql<unknown>`max(${deliveries.sentAt})` })
       .from(deliveries)
       .where(
         and(
@@ -399,7 +412,8 @@ export class PostgresRecipientRepository
           eq(deliveries.status, 'delivered'),
         ),
       );
-    return rows[0]?.at ?? null;
+    const value = rows[0]?.at;
+    return value == null ? null : normalizeTimestamp(value, 'Last digest timestamp');
   }
 
   async listPreviewNews(options: {

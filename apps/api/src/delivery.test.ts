@@ -4,6 +4,7 @@ import { AlertPreviewService } from './alerts/preview';
 import { buildEmailDigest, buildWhatsAppDigest } from './delivery/message';
 import { DeliveryService, mostRecentDigestOccurrence } from './delivery/service';
 import type { Database } from './db/client';
+import { PostgresRecipientRepository } from './repositories/postgres-recipients';
 import { PostgresSettingsRepository } from './repositories/postgres-settings';
 import { decryptSettings } from './settings/secrets';
 import { createTestContext, loginAndVerify, seedMember, type TestContext } from './test/helpers';
@@ -117,6 +118,31 @@ async function buildDigestPreview(ruleId: string, ownerUserId: string) {
     context.clock.now,
   );
   return preview.build({ kind: 'digest', ruleId, limit: 10 }, ownerUserId);
+}
+
+function createDigestDeliveryService(
+  now: () => Date,
+  previews = new AlertPreviewService(
+    context.recipients,
+    context.recipients,
+    context.recipients,
+    context.clock.now,
+  ),
+): DeliveryService {
+  return new DeliveryService(
+    context.deliveries,
+    context.recipients,
+    context.recipients,
+    previews,
+    context.managedEmail,
+    context.whatsapp,
+    {
+      now,
+      publicOrigin: 'https://news.example.test',
+      isOwnerEnabled: async (ownerUserId) => Boolean(await context.users.findById(ownerUserId)),
+      throttleMs: () => 0,
+    },
+  );
 }
 
 async function createDailyDigestRule(ownerUserId: string, active = true) {
@@ -683,6 +709,69 @@ describe('delivery pipeline', () => {
     });
     expect(await context.deliveryService.scheduleDigests()).toBe(1);
     expect((await context.deliveries.list({ page: 1, pageSize: 10 })).items).toHaveLength(1);
+  });
+
+  it('converts a string sent_at cutoff and enqueues the scheduled digest', async () => {
+    await setupEmailDelivery();
+    const rule = await createDailyDigestRule(context.master.id);
+    const cutoff = new Date(context.clock.now().getTime() - 1_000).toISOString();
+    const database = {
+      select: () => ({
+        from: () => ({
+          where: async () => [{ at: cutoff }],
+        }),
+      }),
+    } as unknown as Database;
+    const cutoffRepository = new PostgresRecipientRepository(database, '9f'.repeat(32));
+    const previews = new AlertPreviewService(
+      context.recipients,
+      context.recipients,
+      {
+        lastDigestAt: (recipientId) => cutoffRepository.lastDigestAt(recipientId),
+        listPreviewNews: (options) =>
+          context.recipients.listPreviewNews({
+            ...options,
+            ownerUserId: options.ownerUserId ?? context.master.id,
+          }),
+      },
+      context.clock.now,
+    );
+    const service = createDigestDeliveryService(context.clock.now, previews);
+    const occurrence = nextUtcMidnightAfter(rule.createdAt);
+    advanceClockTo(new Date(occurrence.getTime() + 60_000));
+
+    expect(await service.scheduleDigests()).toBe(1);
+    const queued = (await context.deliveries.list({ page: 1, pageSize: 10 })).items[0];
+    expect(queued?.queuedAt).toBeInstanceOf(Date);
+  });
+
+  it('enqueues a scheduled digest when the scheduler clock returns a string', async () => {
+    await setupEmailDelivery();
+    const rule = await createDailyDigestRule(context.master.id);
+    const occurrence = nextUtcMidnightAfter(rule.createdAt);
+    advanceClockTo(new Date(occurrence.getTime() + 60_000));
+    const service = createDigestDeliveryService(
+      () => context.clock.now().toISOString() as never,
+    );
+
+    expect(await service.scheduleDigests()).toBe(1);
+    const queued = (await context.deliveries.list({ page: 1, pageSize: 10 })).items[0];
+    expect(queued?.queuedAt).toBeInstanceOf(Date);
+  });
+
+  it('rejects an invalid enqueue timestamp before calling the delivery repository', async () => {
+    await setupEmailDelivery();
+    const rule = await createDailyDigestRule(context.master.id);
+    const occurrence = nextUtcMidnightAfter(rule.createdAt);
+    advanceClockTo(new Date(occurrence.getTime() + 60_000));
+    let clockCalls = 0;
+    const service = createDigestDeliveryService(
+      () => (++clockCalls === 1 ? context.clock.now() : 'invalid timestamp' as never),
+    );
+    const enqueue = vi.spyOn(context.deliveries, 'enqueueIfNew');
+
+    await expect(service.scheduleDigests()).rejects.toThrow('Delivery queue timestamp');
+    expect(enqueue).not.toHaveBeenCalled();
   });
 
   it('logs when a missed digest has no items', async () => {
