@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TOPIC_CATEGORIES } from '@healthcare/shared';
 import { App } from '../App';
 
 const user = {
@@ -39,7 +40,7 @@ afterEach(() => vi.unstubAllGlobals());
 afterEach(() => vi.restoreAllMocks());
 
 describe('Phase 4 pages', () => {
-  it('lets a member create and delete their own topic set', async () => {
+  it('shows fixed defaults and lets a member manage their own custom topics on Alerts', async () => {
     const member = { ...user, name: 'Mina', role: 'member' };
     let topicSets: {
       id: string;
@@ -71,6 +72,7 @@ describe('Phase 4 pages', () => {
         return jsonResponse(204, {});
       }
       if (path === '/api/topic-sets') return jsonResponse(200, { topicSets });
+      if (path.startsWith('/api/alert-rules')) return jsonResponse(200, { rules: [], total: 0 });
       if (path.startsWith('/api/recipients')) {
         return jsonResponse(200, { recipients: [], page: 1, pageSize: 25, total: 0 });
       }
@@ -78,17 +80,27 @@ describe('Phase 4 pages', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(window, 'confirm').mockReturnValue(true);
+    window.history.pushState({}, '', '/alerts');
 
     render(<App />);
 
-    expect(await screen.findByRole('heading', { name: 'Topic sets' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Topics' })).toBeInTheDocument();
     expect(
-      screen.getByText('Custom names are labels; matching uses the fixed categories.'),
+      screen.getByText(/custom topics are labels for fixed categories; keywords are not matched/i),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Create topic set' }));
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Mina updates' } });
-    fireEvent.click(screen.getByLabelText('Drugs and approvals'));
-    fireEvent.click(screen.getByRole('button', { name: 'Save topic set' }));
+    const defaults = screen.getByRole('region', { name: 'Default topics' });
+    for (const category of TOPIC_CATEGORIES) {
+      expect(defaults).toHaveTextContent(category);
+    }
+    expect(within(defaults).queryByRole('button')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add custom topic' }));
+    fireEvent.change(screen.getByLabelText('Custom topic name'), {
+      target: { value: 'Mina updates' },
+    });
+    const topicForm = screen.getByRole('heading', { name: 'New custom topic' }).closest('form');
+    if (!topicForm) throw new Error('Custom topic form was not rendered.');
+    fireEvent.click(within(topicForm).getByLabelText('Drugs and approvals'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom topic' }));
 
     expect(await screen.findByRole('heading', { name: 'Mina updates' })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
@@ -103,7 +115,7 @@ describe('Phase 4 pages', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    expect(await screen.findByText('Topic set deleted.')).toBeInTheDocument();
+    expect(await screen.findByText('Custom topic deleted.')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Mina updates' })).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/topic-sets/00000000-0000-4000-8000-000000000020',
@@ -111,7 +123,7 @@ describe('Phase 4 pages', () => {
     );
   });
 
-  it('lets a member save an empty topic set and lists it as no categories yet', async () => {
+  it('lets a member save an empty custom topic but prevents applying it to a rule', async () => {
     const member = { ...user, name: 'Mina', role: 'member' };
     let topicSets: {
       id: string;
@@ -139,31 +151,39 @@ describe('Phase 4 pages', () => {
         return jsonResponse(201, { topicSet: topicSets[0] });
       }
       if (path === '/api/topic-sets') return jsonResponse(200, { topicSets });
+      if (path.startsWith('/api/alert-rules')) return jsonResponse(200, { rules: [], total: 0 });
       if (path.startsWith('/api/recipients')) {
         return jsonResponse(200, { recipients: [], page: 1, pageSize: 25, total: 0 });
       }
       return jsonResponse(204, {});
     });
     vi.stubGlobal('fetch', fetchMock);
+    window.history.pushState({}, '', '/alerts');
 
     render(<App />);
 
-    expect(await screen.findByRole('heading', { name: 'Topic sets' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Create topic set' }));
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Mina empty set' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save topic set' }));
+    expect(await screen.findByRole('heading', { name: 'Topics' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add custom topic' }));
+    fireEvent.change(screen.getByLabelText('Custom topic name'), {
+      target: { value: 'Mina empty topic' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom topic' }));
 
     expect(await screen.findByText('No categories yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Apply to current rule' })).toBeDisabled();
+    expect(
+      screen.getByText('This custom topic has no categories and cannot be applied to a rule.'),
+    ).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/topic-sets',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ name: 'Mina empty set', categoryKeys: [] }),
+        body: JSON.stringify({ name: 'Mina empty topic', categoryKeys: [] }),
       }),
     );
   });
 
-  it('shows only topic sets returned for the signed-in member', async () => {
+  it('shows only custom topics returned for the signed-in member', async () => {
     const member = { ...user, name: 'Mina', role: 'member' };
     const memberSet = {
       id: '00000000-0000-4000-8000-000000000021',
@@ -178,17 +198,39 @@ describe('Phase 4 pages', () => {
         const path = String(input);
         if (path === '/api/auth/me') return jsonResponse(200, { user: member });
         if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [memberSet] });
+        if (path.startsWith('/api/alert-rules')) return jsonResponse(200, { rules: [], total: 0 });
         if (path.startsWith('/api/recipients')) {
           return jsonResponse(200, { recipients: [], page: 1, pageSize: 25, total: 0 });
         }
         return jsonResponse(204, {});
       }),
     );
+    window.history.pushState({}, '', '/alerts');
 
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: 'Mina topics' })).toBeInTheDocument();
     expect(screen.queryByText('Admin topics')).not.toBeInTheDocument();
+  });
+
+  it('does not show a member custom topic to the master', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path === '/api/auth/me') return jsonResponse(200, { user });
+        if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [] });
+        if (path.startsWith('/api/alert-rules')) return jsonResponse(200, { rules: [], total: 0 });
+        return jsonResponse(204, {});
+      }),
+    );
+    window.history.pushState({}, '', '/alerts');
+
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: 'Topics' })).toBeInTheDocument();
+    expect(screen.queryByText('Mina topics')).not.toBeInTheDocument();
+    expect(screen.getByText('No custom topics saved yet.')).toBeInTheDocument();
   });
 
   it("applies a topic set to a recipient's topics", async () => {
@@ -243,7 +285,7 @@ describe('Phase 4 pages', () => {
     );
   });
 
-  it('rejects topic sets with invalid category keys in the UI', async () => {
+  it('rejects custom topics with invalid category keys in the UI', async () => {
     const invalidSet = {
       id: '00000000-0000-4000-8000-000000000023',
       name: 'Invalid set',
@@ -257,16 +299,15 @@ describe('Phase 4 pages', () => {
         const path = String(input);
         if (path === '/api/auth/me') return jsonResponse(200, { user });
         if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [invalidSet] });
-        if (path.startsWith('/api/recipients')) {
-          return jsonResponse(200, { recipients: [], page: 1, pageSize: 25, total: 0 });
-        }
+        if (path.startsWith('/api/alert-rules')) return jsonResponse(200, { rules: [], total: 0 });
         return jsonResponse(204, {});
       }),
     );
+    window.history.pushState({}, '', '/alerts');
 
     render(<App />);
 
-    expect(await screen.findByText('Topic sets could not be loaded.')).toBeInTheDocument();
+    expect(await screen.findByText('Custom topics could not be loaded.')).toBeInTheDocument();
     expect(screen.queryByText('Invalid set')).not.toBeInTheDocument();
   });
 
@@ -461,7 +502,7 @@ describe('Phase 4 pages', () => {
     expect(calls).toContain('/api/alert-rules');
   });
 
-  it('lets a member copy a non-empty topic set into their alert rule', async () => {
+  it('lets a member apply a custom topic to their rule as a category snapshot', async () => {
     const member = { ...user, name: 'Mina', role: 'member' };
     const memberSet = {
       id: '00000000-0000-4000-8000-000000000030',
@@ -472,7 +513,7 @@ describe('Phase 4 pages', () => {
     };
     const emptySet = {
       id: '00000000-0000-4000-8000-000000000031',
-      name: 'Empty set',
+      name: 'Empty custom topic',
       categoryKeys: [],
       createdAt: '2026-11-04T08:00:00.000Z',
       updatedAt: '2026-11-04T08:00:00.000Z',
@@ -509,19 +550,21 @@ describe('Phase 4 pages', () => {
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: 'Alerts & Schedule' })).toBeInTheDocument();
+    await screen.findByRole('heading', { name: 'Mina topics' });
+    const emptyTopic = screen
+      .getByRole('heading', { name: 'Empty custom topic' })
+      .closest('article');
+    if (!emptyTopic) throw new Error('Empty custom topic card was not rendered.');
     expect(
-      screen.getByRole('option', { name: 'Empty set (no categories; cannot be used)' }),
+      within(emptyTopic).getByRole('button', { name: 'Apply to current rule' }),
     ).toBeDisabled();
     expect(
-      screen.getByText(/an empty rule topic list means all categories/i),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/later changes to the set will not change the saved rule/i),
+      screen.getByText(/rules keep a snapshot of the categories you apply/i),
     ).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Copy categories from a topic set'), {
-      target: { value: memberSet.id },
-    });
+    const memberTopic = screen.getByRole('heading', { name: 'Mina topics' }).closest('article');
+    if (!memberTopic) throw new Error('Member custom topic card was not rendered.');
+    fireEvent.click(within(memberTopic).getByRole('button', { name: 'Apply to current rule' }));
     fireEvent.change(screen.getByLabelText('Local time'), { target: { value: '09:45' } });
     fireEvent.change(screen.getByLabelText('Timezone'), {
       target: { value: 'America/New_York' },
