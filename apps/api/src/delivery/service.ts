@@ -10,6 +10,19 @@ import type { WhatsAppAdapter } from './whatsapp';
 const maxAttempts = 3;
 const retryDelaysMs = [30_000, 120_000];
 
+function normalizeTimestamp(value: unknown, label: string): Date {
+  const date =
+    value instanceof Date
+      ? new Date(value.getTime())
+      : typeof value === 'string' || typeof value === 'number'
+        ? new Date(value)
+        : null;
+  if (!date || !Number.isFinite(date.getTime())) {
+    throw new TypeError(`${label} must be a valid timestamp.`);
+  }
+  return date;
+}
+
 export class DeliveryService {
   private running = false;
   private lastWhatsAppSendAt = 0;
@@ -125,7 +138,7 @@ export class DeliveryService {
             subjectOrRef: `${idempotencyPrefix}:${group.recipientId}:${channel}`,
             newsItemIds: itemIds,
           },
-          this.options.now(),
+          normalizeTimestamp(this.options.now(), 'Delivery queue timestamp'),
         );
         queued += 1;
         if (result.created) created += 1;
@@ -210,7 +223,7 @@ export class DeliveryService {
   }
 
   async scheduleDigests(): Promise<number> {
-    const now = this.options.now();
+    const now = normalizeTimestamp(this.options.now(), 'Digest scheduler timestamp');
     const rules = await this.rules.listAlertRules();
     let queued = 0;
     for (const rule of rules) {
