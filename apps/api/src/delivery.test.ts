@@ -883,6 +883,51 @@ describe('delivery pipeline', () => {
     );
   });
 
+  it('fires two rules at their different scheduled times', async () => {
+    const { recipient } = await setupEmailDelivery();
+    const firstRule = await createDailyDigestRule(context.master.id);
+    const secondRule = await context.recipients.createAlertRule(
+      {
+        kind: 'digest',
+        daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        timeLocal: '01:00',
+        timezone: 'UTC',
+        topics: [],
+        channels: ['email'],
+        active: true,
+      },
+      context.master.id,
+    );
+    const baseTime = new Date(
+      Math.max(
+        context.clock.now().getTime(),
+        firstRule.createdAt.getTime(),
+        secondRule.createdAt.getTime(),
+      ),
+    );
+    const occurrence = nextUtcMidnightAfter(baseTime);
+    advanceClockTo(new Date(occurrence.getTime() + 60_000));
+
+    expect(await context.deliveryService.scheduleDigests()).toBe(1);
+    advanceClockTo(new Date(occurrence.getTime() + 61 * 60_000));
+    await context.deliveryService.scheduleDigests();
+
+    const deliveries = (await context.deliveries.list({ page: 1, pageSize: 10 })).items;
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          recipientId: recipient.id,
+          subjectOrRef: expect.stringContaining(`digest:${firstRule.id}:`),
+        }),
+        expect.objectContaining({
+          recipientId: recipient.id,
+          subjectOrRef: expect.stringContaining(`digest:${secondRule.id}:`),
+        }),
+      ]),
+    );
+  });
+
   it('does not schedule an occurrence before rule creation or before its local time', () => {
     const rule = {
       daysOfWeek: [0],
