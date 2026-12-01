@@ -311,6 +311,7 @@ describe('Phase 4 pages', () => {
       vi.fn(async (input: string | URL | Request) => {
         const path = String(input);
         if (path === '/api/auth/me') return jsonResponse(200, { user });
+        if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [] });
         if (path === '/api/alert-rules') return jsonResponse(200, { rules: [] });
         if (path === '/api/alert-rules/preview') {
           return jsonResponse(200, {
@@ -387,6 +388,7 @@ describe('Phase 4 pages', () => {
         const path = String(input);
         calls.push(path);
         if (path === '/api/auth/me') return jsonResponse(200, { user: member });
+        if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [] });
         if (path.startsWith('/api/alert-rules')) {
           return jsonResponse(200, { rules: [memberRule], page: 1, pageSize: 25, total: 1 });
         }
@@ -405,6 +407,99 @@ describe('Phase 4 pages', () => {
       screen.getByText('Topics: Hospitals and industry · Channels: email'),
     ).toBeInTheDocument();
     expect(calls).toContain('/api/alert-rules');
+  });
+
+  it('lets a member copy a non-empty topic set into their alert rule', async () => {
+    const member = { ...user, name: 'Mina', role: 'member' };
+    const memberSet = {
+      id: '00000000-0000-4000-8000-000000000030',
+      name: 'Mina topics',
+      categoryKeys: ['Hospitals and industry'],
+      createdAt: '2026-11-04T08:00:00.000Z',
+      updatedAt: '2026-11-04T08:00:00.000Z',
+    };
+    const emptySet = {
+      id: '00000000-0000-4000-8000-000000000031',
+      name: 'Empty set',
+      categoryKeys: [],
+      createdAt: '2026-11-04T08:00:00.000Z',
+      updatedAt: '2026-11-04T08:00:00.000Z',
+    };
+    let savedRule: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === '/api/auth/me') return jsonResponse(200, { user: member });
+      if (path === '/api/topic-sets') {
+        return jsonResponse(200, { topicSets: [memberSet, emptySet] });
+      }
+      if (path.startsWith('/api/alert-rules') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        savedRule = {
+          ...body,
+          id: '00000000-0000-4000-8000-000000000032',
+          createdAt: '2026-11-04T08:00:00.000Z',
+        };
+        return jsonResponse(201, { rule: savedRule });
+      }
+      if (path.startsWith('/api/alert-rules')) {
+        return jsonResponse(200, {
+          rules: savedRule ? [savedRule] : [],
+          page: 1,
+          pageSize: 25,
+          total: savedRule ? 1 : 0,
+        });
+      }
+      return jsonResponse(204, {});
+    });
+    window.history.pushState({}, '', '/alerts');
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: 'Alerts & Schedule' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', { name: 'Empty set (no categories; cannot be used)' }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText(/an empty rule topic list means all categories/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/later changes to the set will not change the saved rule/i),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Copy categories from a topic set'), {
+      target: { value: memberSet.id },
+    });
+    fireEvent.change(screen.getByLabelText('Local time'), { target: { value: '09:45' } });
+    fireEvent.change(screen.getByLabelText('Timezone'), {
+      target: { value: 'America/New_York' },
+    });
+    fireEvent.click(screen.getByLabelText('Sunday'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/alert-rules',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            kind: 'digest',
+            daysOfWeek: [1, 2, 3, 4, 5, 6],
+            timeLocal: '09:45',
+            timezone: 'America/New_York',
+            topics: ['Hospitals and industry'],
+            channels: ['email'],
+            active: true,
+          }),
+        }),
+      );
+    });
+    expect(
+      await screen.findByRole('heading', { name: 'Digest · 09:45 America/New_York' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Topics: Hospitals and industry · Channels: email'),
+    ).toBeInTheDocument();
   });
 
   it('lets a recipient unsubscribe from the public token page', async () => {

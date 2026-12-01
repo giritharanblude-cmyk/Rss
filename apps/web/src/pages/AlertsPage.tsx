@@ -8,6 +8,7 @@ import {
   type AlertRuleInput,
 } from '@healthcare/shared';
 import { api, ApiError, type AlertPreview } from '../api/client';
+import { listTopicSets } from '../api/topic-sets';
 import { AppHeader } from '../components/AppHeader';
 import { LoadingState } from '../components/LoadingState';
 import { Toast } from '../components/Toast';
@@ -36,13 +37,20 @@ export function AlertsPage() {
   const [page, setPage] = useState(1);
   const me = useQuery({ queryKey: ['me'], queryFn: api.me, retry: false });
   const rules = useQuery({
-    queryKey: ['alert-rules', page],
+    queryKey: ['alert-rules', me.data?.user.id, page],
     queryFn: () => api.alertRules({ page, pageSize }),
+    retry: false,
+    enabled: Boolean(me.data),
+  });
+  const topicSets = useQuery({
+    queryKey: ['topic-sets', me.data?.user.id],
+    queryFn: listTopicSets,
     retry: false,
     enabled: Boolean(me.data),
   });
   const [values, setValues] = useState<AlertRuleInput>(defaultRule);
   const [editing, setEditing] = useState<string | null>(null);
+  const [selectedTopicSetId, setSelectedTopicSetId] = useState('');
   const [limit, setLimit] = useState(10);
   const [preview, setPreview] = useState<AlertPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -54,6 +62,7 @@ export function AlertsPage() {
     onSuccess: async () => {
       await refresh();
       setEditing(null);
+      setSelectedTopicSetId('');
       setValues(defaultRule);
       setPreview(null);
       setNotice('Alert rule saved.');
@@ -117,12 +126,31 @@ export function AlertsPage() {
   }
 
   function toggleTopic(topic: AlertRuleInput['topics'][number]) {
+    setSelectedTopicSetId('');
     updateList(
       'topics',
       values.topics.includes(topic)
         ? values.topics.filter((value) => value !== topic)
         : [...values.topics, topic],
     );
+  }
+
+  function applyTopicSet(id: string) {
+    const topicSet = topicSets.data?.find((value) => value.id === id);
+    if (!topicSet) {
+      setSelectedTopicSetId('');
+      return;
+    }
+    if (!topicSet.categoryKeys.length) {
+      setSelectedTopicSetId('');
+      setError(
+        'This topic set has no categories and cannot be applied. No selected rule topics means all categories.',
+      );
+      return;
+    }
+    setSelectedTopicSetId(id);
+    updateList('topics', [...topicSet.categoryKeys]);
+    setError(null);
   }
 
   function toggleChannel(channel: 'email' | 'whatsapp') {
@@ -174,6 +202,7 @@ export function AlertsPage() {
   function editRule(rule: AlertRule) {
     const { id, createdAt: _createdAt, ...input } = rule;
     setEditing(id);
+    setSelectedTopicSetId('');
     setValues(input);
     setPreview(null);
   }
@@ -239,6 +268,43 @@ export function AlertsPage() {
             onChange={(event) => updateList('timezone', event.target.value)}
             placeholder="Asia/Kolkata"
           />
+          <label htmlFor="alert-topic-set">Copy categories from a topic set</label>
+          <select
+            id="alert-topic-set"
+            value={selectedTopicSetId}
+            disabled={topicSets.isLoading || topicSets.isError || !topicSets.data?.length}
+            onChange={(event) => applyTopicSet(event.target.value)}
+          >
+            <option value="">Choose a topic set</option>
+            {topicSets.data?.map((topicSet) => (
+              <option
+                key={topicSet.id}
+                value={topicSet.id}
+                disabled={topicSet.categoryKeys.length === 0}
+              >
+                {topicSet.name}
+                {topicSet.categoryKeys.length === 0 ? ' (no categories; cannot be used)' : ''}
+              </option>
+            ))}
+          </select>
+          <p className="form-hint">
+            Choosing a set copies its categories into this rule. Later changes to the set will not
+            change the saved rule.
+          </p>
+          {topicSets.data?.length === 0 ? (
+            <p className="form-hint">No topic sets saved yet. Create one on the Recipients page.</p>
+          ) : null}
+          {topicSets.data?.some((topicSet) => topicSet.categoryKeys.length === 0) ? (
+            <p className="form-hint" role="note">
+              Topic sets with no categories cannot be applied; an empty rule topic list means all
+              categories.
+            </p>
+          ) : null}
+          {topicSets.isError ? (
+            <p className="banner banner-error" role="alert">
+              Topic sets could not be loaded. You can still choose categories below.
+            </p>
+          ) : null}
           <fieldset className="topic-options">
             <legend>Topics (none selected means all categories)</legend>
             {TOPIC_CATEGORIES.map((topic) => (
@@ -294,6 +360,7 @@ export function AlertsPage() {
                 className="button-secondary"
                 onClick={() => {
                   setEditing(null);
+                  setSelectedTopicSetId('');
                   setValues(defaultRule);
                 }}
               >
