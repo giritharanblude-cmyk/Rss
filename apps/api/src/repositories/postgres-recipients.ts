@@ -681,7 +681,12 @@ export class PostgresRecipientRepository
           channels: [...input.channels],
           active: input.active,
         })
-        .where(eq(alertRules.id, id))
+        .where(
+          and(
+            eq(alertRules.id, id),
+            ...(ownerUserId ? [eq(alertRules.ownerUserId, ownerUserId)] : []),
+          ),
+        )
         .returning();
       const row = rows[0];
       if (!row) return null;
