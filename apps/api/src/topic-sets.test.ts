@@ -35,7 +35,7 @@ describe('owner-scoped topic presets', () => {
       method: 'POST',
       url: '/api/topic-sets',
       headers: { cookie: memberCookie },
-      payload: { name: 'My hospital updates', categoryKeys: ['Hospitals and industry'] },
+      payload: { name: 'Mina empty topic', categoryKeys: [] },
     });
     expect(masterCreated.statusCode).toBe(201);
     expect(memberCreated.statusCode).toBe(201);
@@ -43,6 +43,10 @@ describe('owner-scoped topic presets', () => {
     const masterSet = masterCreated.json().topicSet as { id: string; name: string };
     const memberSet = memberCreated.json().topicSet as { id: string; name: string };
     expect(masterSet.name).toBe(topicSetInput.name);
+    expect(memberCreated.json().topicSet).toMatchObject({
+      name: 'Mina empty topic',
+      categoryKeys: [],
+    });
 
     const masterList = await context.app.inject({
       method: 'GET',
@@ -60,6 +64,9 @@ describe('owner-scoped topic presets', () => {
     expect(memberList.json().topicSets.map((set: { id: string }) => set.id)).toEqual([
       memberSet.id,
     ]);
+    expect(masterList.json().topicSets).not.toContainEqual(
+      expect.objectContaining({ name: 'Mina empty topic' }),
+    );
 
     const masterCannotUpdateMember = await context.app.inject({
       method: 'PATCH',
