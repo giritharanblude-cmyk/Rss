@@ -457,10 +457,10 @@ describe('recipient management and public preferences', () => {
       rules: [{ id: masterRule.id }],
       total: 1,
     });
-    expect(masterDeliveries.json().total).toBe(2);
-    expect(masterDeliveries.json().items.map((delivery: { id: string }) => delivery.id)).toEqual(
-      expect.arrayContaining([masterDelivery.id, memberDelivery.id]),
-    );
+    expect(masterDeliveries.json().total).toBe(1);
+    expect(masterDeliveries.json().items.map((delivery: { id: string }) => delivery.id)).toEqual([
+      masterDelivery.id,
+    ]);
     expect(masterConsent.statusCode).toBe(404);
     expect(masterRecipientUpdate.statusCode).toBe(404);
     expect(masterRecipientDelete.statusCode).toBe(404);

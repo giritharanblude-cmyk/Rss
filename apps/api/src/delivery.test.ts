@@ -532,6 +532,7 @@ describe('delivery pipeline', () => {
       },
       context.clock.now(),
     );
+    const sentBeforeRestart = context.email.sent.length;
     const restartedWorker = new DeliveryService(
       context.deliveries,
       context.recipients,
@@ -555,9 +556,11 @@ describe('delivery pipeline', () => {
     );
 
     await restartedWorker.runPending();
+    await restartedWorker.runPending();
 
     const result = await context.deliveries.list({ page: 1, pageSize: 10 });
     expect(result.items[0]?.status).toBe('delivered');
+    expect(context.email.sent).toHaveLength(sentBeforeRestart + 1);
   });
 
   it('rechecks consent immediately before sending a queued message', async () => {
@@ -1201,6 +1204,83 @@ describe('delivery pipeline', () => {
       expect(settingsResponse.body).not.toContain(sensitiveRecipient.email!);
       expect(settingsResponse.body).not.toContain(sensitiveRecipient.whatsappE164!);
       expect(settingsResponse.body).not.toContain(sensitiveRecipient.unsubscribeToken);
+    }
+  });
+
+  it('scopes delivery logs and exports to the signed-in owner, including master', async () => {
+    const { cookie: masterCookie, recipient: masterRecipient } = await setupEmailDelivery();
+    const member = await seedMember(context.users, {
+      name: 'Mina',
+      email: 'mina@example.test',
+      password: 'member-password-1',
+    });
+    const { cookie: memberCookie } = await loginAndVerify(
+      context.app,
+      context.email,
+      member.name,
+      'member-password-1',
+    );
+    const memberRecipient = await context.recipients.createRecipient(
+      {
+        name: 'Member delivery row',
+        whatsappE164: null,
+        email: 'member-recipient@example.test',
+        topics: [],
+        channel: 'email',
+      },
+      'b'.repeat(64),
+      member.id,
+    );
+    const masterName = masterRecipient.name;
+    await context.deliveries.enqueue(
+      {
+        recipientId: masterRecipient.id,
+        channel: 'email',
+        kind: 'manual',
+        subjectOrRef: 'master-delivery-log-test',
+        newsItemIds: [],
+      },
+      context.clock.now(),
+    );
+    await context.deliveries.enqueue(
+      {
+        recipientId: memberRecipient.id,
+        channel: 'email',
+        kind: 'manual',
+        subjectOrRef: 'member-delivery-log-test',
+        newsItemIds: [],
+      },
+      context.clock.now(),
+    );
+
+    for (const view of [
+      { cookie: masterCookie, own: masterName, other: memberRecipient.name },
+      { cookie: memberCookie, own: memberRecipient.name, other: masterName },
+    ]) {
+      const listed = await context.app.inject({
+        method: 'GET',
+        url: '/api/deliveries',
+        headers: { cookie: view.cookie },
+      });
+      const csv = await context.app.inject({
+        method: 'GET',
+        url: '/api/deliveries/export.csv',
+        headers: { cookie: view.cookie },
+      });
+      const xlsx = await context.app.inject({
+        method: 'GET',
+        url: '/api/deliveries/export.xlsx',
+        headers: { cookie: view.cookie },
+      });
+
+      expect(listed.statusCode).toBe(200);
+      expect(
+        listed.json().items.map((item: { recipientName: string }) => item.recipientName),
+      ).toEqual([view.own]);
+      expect(csv.body).toContain(view.own);
+      expect(csv.body).not.toContain(view.other);
+      expect(workbookText(xlsx.rawPayload)).toContain(view.own);
+      expect(workbookText(xlsx.rawPayload)).not.toContain(view.other);
     }
   });
 
