@@ -20,6 +20,34 @@ async function login(name: string, password: string) {
 }
 
 describe('owner-scoped keyword categories', () => {
+  it('splits comma-separated keywords and ignores empty parts on create and update', async () => {
+    context = await createTestContext();
+    const masterCookie = await login('Admin', 'master-password-1');
+
+    const created = await context.app.inject({
+      method: 'POST',
+      url: '/api/keyword-categories',
+      headers: { cookie: masterCookie },
+      payload: { name: 'Sports', keywords: ['Cricket, india,, dhoni,'] },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({
+      category: { name: 'Sports', keywords: ['Cricket', 'india', 'dhoni'] },
+    });
+
+    const categoryId = (created.json() as { category: { id: string } }).category.id;
+    const updated = await context.app.inject({
+      method: 'PATCH',
+      url: `/api/keyword-categories/${categoryId}`,
+      headers: { cookie: masterCookie },
+      payload: { name: 'Sports', keywords: ['soccer, , tennis'] },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json()).toMatchObject({
+      category: { name: 'Sports', keywords: ['soccer', 'tennis'] },
+    });
+  });
+
   it('keeps category CRUD and topic/rule references within the signed-in owner', async () => {
     context = await createTestContext();
     const masterCookie = await login('Admin', 'master-password-1');

@@ -182,10 +182,7 @@ export function AlertsPage() {
     event.preventDefault();
     const parsed = keywordCategoryInputSchema.safeParse({
       ...keywordCategoryValues,
-      keywords: keywordCategoryWords
-        .split(/\r?\n/)
-        .map((keyword) => keyword.trim())
-        .filter(Boolean),
+      keywords: [keywordCategoryWords],
     });
     if (!parsed.success) {
       setKeywordCategoryError(
@@ -367,7 +364,9 @@ export function AlertsPage() {
                 }
                 required
               />
-              <label htmlFor="keyword-category-keywords">Keywords or phrases (one per line)</label>
+              <label htmlFor="keyword-category-keywords">
+                Keywords or phrases (comma- or line-separated)
+              </label>
               <textarea
                 id="keyword-category-keywords"
                 value={keywordCategoryWords}

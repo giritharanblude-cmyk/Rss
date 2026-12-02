@@ -403,8 +403,8 @@ describe('Phase 4 pages', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add keyword category' }));
     fireEvent.change(screen.getByLabelText('Category name'), { target: { value: 'Sports' } });
-    fireEvent.change(screen.getByLabelText('Keywords or phrases (one per line)'), {
-      target: { value: 'cricket\nbasketball' },
+    fireEvent.change(screen.getByLabelText('Keywords or phrases (comma- or line-separated)'), {
+      target: { value: 'cricket, basketball,, ' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save keyword category' }));
 
@@ -424,8 +424,8 @@ describe('Phase 4 pages', () => {
     fireEvent.change(screen.getByLabelText('Category name'), {
       target: { value: 'Community sports' },
     });
-    fireEvent.change(screen.getByLabelText('Keywords or phrases (one per line)'), {
-      target: { value: 'tennis\nsoccer' },
+    fireEvent.change(screen.getByLabelText('Keywords or phrases (comma- or line-separated)'), {
+      target: { value: 'tennis, , soccer' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save keyword category' }));
 
