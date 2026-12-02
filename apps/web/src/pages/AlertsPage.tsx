@@ -5,14 +5,10 @@ import {
   TOPIC_CATEGORIES,
   alertRuleInputSchema,
   keywordCategoryInputSchema,
-  topicSetInputSchema,
   type AlertRule,
   type AlertRuleInput,
   type KeywordCategory,
   type KeywordCategoryInput,
-  type TopicCategory,
-  type TopicSet,
-  type TopicSetInput,
 } from '@healthcare/shared';
 import { api, ApiError, type AlertPreview } from '../api/client';
 import {
@@ -21,7 +17,6 @@ import {
   listKeywordCategories,
   updateKeywordCategory,
 } from '../api/keyword-categories';
-import { createTopicSet, deleteTopicSet, listTopicSets, updateTopicSet } from '../api/topic-sets';
 import { AppHeader } from '../components/AppHeader';
 import { LoadingState } from '../components/LoadingState';
 import { Toast } from '../components/Toast';
@@ -38,7 +33,6 @@ const defaultRule: AlertRuleInput = {
   channels: ['email'],
   active: true,
 };
-const blankTopicSet: TopicSetInput = { name: '', categoryKeys: [], keywordCategoryIds: [] };
 const blankKeywordCategory: KeywordCategoryInput = { name: '', keywords: [] };
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -57,12 +51,6 @@ export function AlertsPage() {
     retry: false,
     enabled: Boolean(me.data),
   });
-  const topicSets = useQuery({
-    queryKey: ['topic-sets', me.data?.user.id],
-    queryFn: listTopicSets,
-    retry: false,
-    enabled: Boolean(me.data),
-  });
   const keywordCategories = useQuery({
     queryKey: ['keyword-categories', me.data?.user.id],
     queryFn: listKeywordCategories,
@@ -71,10 +59,6 @@ export function AlertsPage() {
   });
   const [values, setValues] = useState<AlertRuleInput>(defaultRule);
   const [editing, setEditing] = useState<string | null>(null);
-  const [topicSetFormOpen, setTopicSetFormOpen] = useState(false);
-  const [editingTopicSetId, setEditingTopicSetId] = useState<string | null>(null);
-  const [topicSetValues, setTopicSetValues] = useState<TopicSetInput>(blankTopicSet);
-  const [topicSetError, setTopicSetError] = useState<string | null>(null);
   const [keywordCategoryFormOpen, setKeywordCategoryFormOpen] = useState(false);
   const [editingKeywordCategoryId, setEditingKeywordCategoryId] = useState<string | null>(null);
   const [keywordCategoryValues, setKeywordCategoryValues] =
@@ -86,19 +70,8 @@ export function AlertsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const refresh = () => client.invalidateQueries({ queryKey: ['alert-rules'] });
-  const refreshTopicSets = () =>
-    client.invalidateQueries({ queryKey: ['topic-sets', me.data?.user.id] });
   const refreshKeywordCategories = () =>
     client.invalidateQueries({ queryKey: ['keyword-categories', me.data?.user.id] });
-  const saveTopicSet = useMutation({
-    mutationFn: ({ id, input }: { id: string | null; input: TopicSetInput }) =>
-      id ? updateTopicSet(id, input) : createTopicSet(input),
-    onSuccess: refreshTopicSets,
-  });
-  const removeTopicSet = useMutation({
-    mutationFn: deleteTopicSet,
-    onSuccess: refreshTopicSets,
-  });
   const saveKeywordCategory = useMutation({
     mutationFn: ({ id, input }: { id: string | null; input: KeywordCategoryInput }) =>
       id ? updateKeywordCategory(id, input) : createKeywordCategory(input),
@@ -184,85 +157,6 @@ export function AlertsPage() {
         : [...values.topics, topic],
       topicSetId: null,
     });
-  }
-
-  function applyTopicSet(topicSet: TopicSet) {
-    setValues({
-      ...values,
-      topics: [...topicSet.categoryKeys],
-      keywordCategoryIds: [...topicSet.keywordCategoryIds],
-      topicSetId: topicSet.id,
-    });
-    setError(null);
-  }
-
-  function editTopicSet(topicSet: TopicSet) {
-    setEditingTopicSetId(topicSet.id);
-    setTopicSetValues({
-      name: topicSet.name,
-      categoryKeys: [...topicSet.categoryKeys],
-      keywordCategoryIds: [...topicSet.keywordCategoryIds],
-    });
-    setTopicSetFormOpen(true);
-    setTopicSetError(null);
-  }
-
-  function toggleTopicSetCategory(category: TopicCategory) {
-    setTopicSetValues((current) => ({
-      ...current,
-      categoryKeys: current.categoryKeys.includes(category)
-        ? current.categoryKeys.filter((value) => value !== category)
-        : [...current.categoryKeys, category],
-    }));
-  }
-
-  function toggleTopicSetKeywordCategory(id: string) {
-    setTopicSetValues((current) => {
-      const selected = current.keywordCategoryIds ?? [];
-      return {
-        ...current,
-        keywordCategoryIds: selected.includes(id)
-          ? selected.filter((value) => value !== id)
-          : [...selected, id],
-      };
-    });
-  }
-
-  async function submitTopicSet(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const parsed = topicSetInputSchema.safeParse(topicSetValues);
-    if (!parsed.success) {
-      setTopicSetError(parsed.error.issues[0]?.message ?? 'Check the custom topic details.');
-      return;
-    }
-    setTopicSetError(null);
-    try {
-      await saveTopicSet.mutateAsync({ id: editingTopicSetId, input: parsed.data });
-      setTopicSetValues(blankTopicSet);
-      setEditingTopicSetId(null);
-      setTopicSetFormOpen(false);
-      setNotice(editingTopicSetId ? 'Custom topic updated.' : 'Custom topic created.');
-    } catch (caught) {
-      setTopicSetError(messageOf(caught));
-    }
-  }
-
-  function cancelTopicSetForm() {
-    setTopicSetFormOpen(false);
-    setEditingTopicSetId(null);
-    setTopicSetValues(blankTopicSet);
-    setTopicSetError(null);
-  }
-
-  async function removeTopicSetById(topicSet: TopicSet) {
-    if (!window.confirm(`Delete the "${topicSet.name}" custom topic?`)) return;
-    setTopicSetError(null);
-    try {
-      await removeTopicSet.mutateAsync(topicSet.id);
-      setNotice('Custom topic deleted.');
-    } catch (caught) {
-      setTopicSetError(messageOf(caught));
-    }
   }
 
   function toggleKeywordCategory(id: string) {
@@ -409,8 +303,7 @@ export function AlertsPage() {
             <div>
               <h2 id="topics-heading">Topics</h2>
               <p className="form-hint">
-                Custom topics are labels for fixed categories; keywords are not matched. Empty
-                category lists mean all categories in a rule. Rules keep a snapshot of the
+                Empty category lists mean all categories in a rule. Rules keep a snapshot of the
                 categories you apply.
               </p>
             </div>
@@ -422,129 +315,6 @@ export function AlertsPage() {
                 <li key={category}>{category}</li>
               ))}
             </ul>
-          </section>
-          <section aria-labelledby="custom-topics-heading">
-            <h3 id="custom-topics-heading">Custom topics</h3>
-            {topicSetError ? (
-              <p className="banner banner-error" role="alert">
-                {topicSetError}
-              </p>
-            ) : null}
-            {topicSets.isLoading ? <LoadingState label="Loading custom topics…" /> : null}
-            {topicSets.isError ? (
-              <p className="banner banner-error" role="alert">
-                Custom topics could not be loaded.
-              </p>
-            ) : null}
-            {topicSetFormOpen ? (
-              <form className="source-form" onSubmit={(event) => void submitTopicSet(event)}>
-                <h4>{editingTopicSetId ? 'Edit custom topic' : 'New custom topic'}</h4>
-                <label htmlFor="custom-topic-name">Custom topic name</label>
-                <input
-                  id="custom-topic-name"
-                  value={topicSetValues.name}
-                  maxLength={80}
-                  onChange={(event) =>
-                    setTopicSetValues({ ...topicSetValues, name: event.target.value })
-                  }
-                  required
-                />
-                <fieldset className="topic-options">
-                  <legend>Fixed categories</legend>
-                  {TOPIC_CATEGORIES.map((category) => (
-                    <label className="check-option" key={category}>
-                      <input
-                        type="checkbox"
-                        checked={topicSetValues.categoryKeys.includes(category)}
-                        onChange={() => toggleTopicSetCategory(category)}
-                      />
-                      {category}
-                    </label>
-                  ))}
-                  <button
-                    type="button"
-                    className="button-secondary"
-                    onClick={() =>
-                      setTopicSetValues((current) => ({ ...current, categoryKeys: [] }))
-                    }
-                  >
-                    Clear topic categories
-                  </button>
-                </fieldset>
-                <fieldset className="topic-options">
-                  <legend>Keyword categories</legend>
-                  {keywordCategories.data?.map((category) => (
-                    <label className="check-option" key={category.id}>
-                      <input
-                        type="checkbox"
-                        checked={(topicSetValues.keywordCategoryIds ?? []).includes(category.id)}
-                        onChange={() => toggleTopicSetKeywordCategory(category.id)}
-                      />
-                      {category.name}
-                    </label>
-                  ))}
-                  {keywordCategories.data?.length === 0 ? (
-                    <p className="empty-state">No keyword categories saved yet.</p>
-                  ) : null}
-                </fieldset>
-                <div className="source-form-actions">
-                  <button type="submit" disabled={saveTopicSet.isPending}>
-                    {saveTopicSet.isPending ? 'Saving…' : 'Save custom topic'}
-                  </button>
-                  <button type="button" className="button-secondary" onClick={cancelTopicSetForm}>
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            ) : null}
-            {topicSets.data?.length === 0 ? (
-              <p className="empty-state">No custom topics saved yet.</p>
-            ) : null}
-            <div className="source-list">
-              {topicSets.data?.map((topicSet) => (
-                <article className="source-card" key={topicSet.id}>
-                  <h4>{topicSet.name}</h4>
-                  <p>
-                    {topicSet.categoryKeys.join(', ') ||
-                      (topicSet.keywordCategoryIds.length
-                        ? 'No fixed categories'
-                        : 'No categories yet')}
-                    {topicSet.keywordCategoryIds.length
-                      ? ` · Keyword categories: ${topicSet.keywordCategoryIds
-                          .map(
-                            (id) =>
-                              keywordCategories.data?.find((category) => category.id === id)
-                                ?.name ?? 'Unknown category',
-                          )
-                          .join(', ')}`
-                      : ''}
-                  </p>
-                  <div className="source-actions">
-                    <button
-                      type="button"
-                      className="button-secondary"
-                      onClick={() => applyTopicSet(topicSet)}
-                    >
-                      Apply to current rule
-                    </button>
-                    <button
-                      type="button"
-                      className="button-secondary"
-                      onClick={() => editTopicSet(topicSet)}
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      className="button-danger"
-                      onClick={() => void removeTopicSetById(topicSet)}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </article>
-              ))}
-            </div>
           </section>
         </section>
         <section className="settings-section" aria-labelledby="keyword-categories-heading">

@@ -43,75 +43,61 @@ describe('Phase 4 pages', () => {
   it.each([
     { name: 'Admin', role: 'master' },
     { name: 'Mina', role: 'member' },
-  ])(
-    'shows read-only defaults and saved topics without an add form for $role',
-    async ({ name, role }) => {
-      const account = { ...user, name, role };
-      const savedTopic = {
-        id: '00000000-0000-4000-8000-000000000020',
-        name: 'Saved topic',
-        categoryKeys: ['Hospitals and industry'],
-        keywordCategoryIds: [],
-        createdAt: '2026-11-04T08:00:00.000Z',
-        updatedAt: '2026-11-04T08:00:00.000Z',
-      };
-      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-        const path = String(input);
-        if (path === '/api/auth/me') return jsonResponse(200, { user: account });
-        if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [savedTopic] });
-        if (path === '/api/keyword-categories') return jsonResponse(200, { categories: [] });
-        if (path.startsWith('/api/alert-rules')) return jsonResponse(200, { rules: [], total: 0 });
-        if (path.startsWith('/api/recipients')) {
-          return jsonResponse(200, { recipients: [], page: 1, pageSize: 25, total: 0 });
-        }
-        return jsonResponse(204, {});
-      });
-      vi.stubGlobal('fetch', fetchMock);
-      window.history.pushState({}, '', '/alerts');
-
-      render(<App />);
-
-      expect(await screen.findByRole('heading', { name: 'Topics' })).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Add custom topic' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('heading', { name: 'New custom topic' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Save custom topic' })).not.toBeInTheDocument();
-
-      const defaults = screen.getByRole('region', { name: 'Default topics' });
-      for (const category of TOPIC_CATEGORIES) {
-        expect(within(defaults).getByText(category)).toBeInTheDocument();
-      }
-      expect(within(defaults).queryByRole('button')).not.toBeInTheDocument();
-
-      const savedTopicHeading = await screen.findByRole('heading', { name: 'Saved topic' });
-      const savedTopicCard = savedTopicHeading.closest('article');
-      if (!savedTopicCard) throw new Error('Saved custom topic card was not rendered.');
-      expect(
-        within(savedTopicCard).getByRole('button', { name: 'Apply to current rule' }),
-      ).toBeEnabled();
-      expect(fetchMock).not.toHaveBeenCalledWith(
-        '/api/topic-sets',
-        expect.objectContaining({ method: 'POST' }),
-      );
-    },
-  );
-
-  it('allows an empty rule to mean all categories using a saved empty topic', async () => {
-    const member = { ...user, name: 'Mina', role: 'member' };
-    const emptyTopic = {
-      id: '00000000-0000-4000-8000-000000000033',
-      name: 'Empty custom topic',
-      categoryKeys: [],
-      keywordCategoryIds: [],
+  ])('hides custom topics and shows defaults and keywords for $role', async ({ name, role }) => {
+    const account = { ...user, name, role };
+    const category = {
+      id: '00000000-0000-4000-8000-000000000021',
+      name: 'Oncology updates',
+      keywords: ['oncology'],
       createdAt: '2026-11-04T08:00:00.000Z',
       updatedAt: '2026-11-04T08:00:00.000Z',
     };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === '/api/auth/me') return jsonResponse(200, { user: account });
+      if (path === '/api/keyword-categories') {
+        return jsonResponse(200, { categories: [category] });
+      }
+      if (path.startsWith('/api/alert-rules')) return jsonResponse(200, { rules: [], total: 0 });
+      if (path.startsWith('/api/recipients')) {
+        return jsonResponse(200, { recipients: [], page: 1, pageSize: 25, total: 0 });
+      }
+      return jsonResponse(204, {});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    window.history.pushState({}, '', '/alerts');
+
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: 'Topics' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Custom topics' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Custom topics' })).not.toBeInTheDocument();
+    expect(screen.queryByText('No custom topics saved yet.')).not.toBeInTheDocument();
+
+    const defaults = screen.getByRole('region', { name: 'Default topics' });
+    for (const category of TOPIC_CATEGORIES) {
+      expect(within(defaults).getByText(category)).toBeInTheDocument();
+    }
+    expect(within(defaults).queryByRole('button')).not.toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Keyword categories' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Oncology updates' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add keyword category' })).toBeInTheDocument();
+    const ruleForm = screen.getByRole('heading', { name: 'New alert rule' }).closest('form');
+    if (!ruleForm) throw new Error('Alert rule form was not rendered.');
+    expect(
+      within(ruleForm).getByRole('checkbox', { name: 'Oncology updates' }),
+    ).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === '/api/topic-sets')).toBe(false);
+  });
+
+  it('allows an empty rule to mean all categories without loading custom topics', async () => {
+    const member = { ...user, name: 'Mina', role: 'member' };
     let savedRule: Record<string, unknown> | null = null;
+    const calls: string[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
+      calls.push(path);
       if (path === '/api/auth/me') return jsonResponse(200, { user: member });
-      if (path === '/api/topic-sets') {
-        return jsonResponse(200, { topicSets: [emptyTopic] });
-      }
       if (path.startsWith('/api/alert-rules') && init?.method === 'POST') {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
         savedRule = {
@@ -141,11 +127,7 @@ describe('Phase 4 pages', () => {
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: 'Topics' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Add custom topic' })).not.toBeInTheDocument();
-    const emptyTopicCard = screen
-      .getByRole('heading', { name: 'Empty custom topic' })
-      .closest('article');
-    if (!emptyTopicCard) throw new Error('Empty custom topic card was not rendered.');
+    expect(screen.queryByRole('region', { name: 'Custom topics' })).not.toBeInTheDocument();
     const ruleForm = screen.getByRole('heading', { name: 'New alert rule' }).closest('form');
     if (!ruleForm) throw new Error('Alert rule form was not rendered.');
     const hospitalCategory = within(ruleForm).getByLabelText('Hospitals and industry');
@@ -153,85 +135,18 @@ describe('Phase 4 pages', () => {
     expect(hospitalCategory).toBeChecked();
     fireEvent.click(within(ruleForm).getByRole('button', { name: 'Clear rule categories' }));
     expect(hospitalCategory).not.toBeChecked();
-    fireEvent.click(within(emptyTopicCard).getByRole('button', { name: 'Apply to current rule' }));
-    expect(hospitalCategory).not.toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: 'Save rule' }));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        '/api/alert-rules',
-        expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({
-            kind: 'digest',
-            daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
-            timeLocal: '08:00',
-            timezone: 'Asia/Kolkata',
-            topics: [],
-            channels: ['email'],
-            active: true,
-            topicSetId: emptyTopic.id,
-            keywordCategoryIds: [],
-          }),
-        }),
-      );
+      expect(savedRule).toMatchObject({
+        kind: 'digest',
+        topics: [],
+        channels: ['email'],
+        topicSetId: null,
+      });
     });
     expect(await screen.findByText('Topics: All categories · Channels: email')).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalledWith(
-      '/api/topic-sets',
-      expect.objectContaining({ method: 'POST' }),
-    );
-  });
-
-  it('shows only custom topics returned for the signed-in member', async () => {
-    const member = { ...user, name: 'Mina', role: 'member' };
-    const memberSet = {
-      id: '00000000-0000-4000-8000-000000000021',
-      name: 'Mina topics',
-      categoryKeys: ['Hospitals and industry'],
-      keywordCategoryIds: [],
-      createdAt: '2026-11-04T08:00:00.000Z',
-      updatedAt: '2026-11-04T08:00:00.000Z',
-    };
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const path = String(input);
-        if (path === '/api/auth/me') return jsonResponse(200, { user: member });
-        if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [memberSet] });
-        if (path.startsWith('/api/alert-rules')) return jsonResponse(200, { rules: [], total: 0 });
-        if (path.startsWith('/api/recipients')) {
-          return jsonResponse(200, { recipients: [], page: 1, pageSize: 25, total: 0 });
-        }
-        return jsonResponse(204, {});
-      }),
-    );
-    window.history.pushState({}, '', '/alerts');
-
-    render(<App />);
-
-    expect(await screen.findByRole('heading', { name: 'Mina topics' })).toBeInTheDocument();
-    expect(screen.queryByText('Admin topics')).not.toBeInTheDocument();
-  });
-
-  it('does not show a member custom topic to the master', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const path = String(input);
-        if (path === '/api/auth/me') return jsonResponse(200, { user });
-        if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [] });
-        if (path.startsWith('/api/alert-rules')) return jsonResponse(200, { rules: [], total: 0 });
-        return jsonResponse(204, {});
-      }),
-    );
-    window.history.pushState({}, '', '/alerts');
-
-    render(<App />);
-
-    expect(await screen.findByRole('heading', { name: 'Topics' })).toBeInTheDocument();
-    expect(screen.queryByText('Mina topics')).not.toBeInTheDocument();
-    expect(screen.getByText('No custom topics saved yet.')).toBeInTheDocument();
+    expect(calls).not.toContain('/api/topic-sets');
   });
 
   it("applies a topic set to a recipient's topics", async () => {
@@ -285,33 +200,6 @@ describe('Phase 4 pages', () => {
         topics: ['Hospitals and industry', 'Drugs and approvals'],
       }),
     );
-  });
-
-  it('rejects custom topics with invalid category keys in the UI', async () => {
-    const invalidSet = {
-      id: '00000000-0000-4000-8000-000000000023',
-      name: 'Invalid set',
-      categoryKeys: ['Custom category'],
-      keywordCategoryIds: [],
-      createdAt: '2026-11-04T08:00:00.000Z',
-      updatedAt: '2026-11-04T08:00:00.000Z',
-    };
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const path = String(input);
-        if (path === '/api/auth/me') return jsonResponse(200, { user });
-        if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [invalidSet] });
-        if (path.startsWith('/api/alert-rules')) return jsonResponse(200, { rules: [], total: 0 });
-        return jsonResponse(204, {});
-      }),
-    );
-    window.history.pushState({}, '', '/alerts');
-
-    render(<App />);
-
-    expect(await screen.findByText('Custom topics could not be loaded.')).toBeInTheDocument();
-    expect(screen.queryByText('Invalid set')).not.toBeInTheDocument();
   });
 
   it('lets members add and manage their recipients', async () => {
@@ -407,7 +295,6 @@ describe('Phase 4 pages', () => {
       vi.fn(async (input: string | URL | Request) => {
         const path = String(input);
         if (path === '/api/auth/me') return jsonResponse(200, { user });
-        if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [] });
         if (path === '/api/alert-rules') return jsonResponse(200, { rules: [] });
         if (path === '/api/alert-rules/preview') {
           return jsonResponse(200, {
@@ -481,7 +368,6 @@ describe('Phase 4 pages', () => {
       const path = String(input);
       calls.push([input, init]);
       if (path === '/api/auth/me') return jsonResponse(200, { user: account });
-      if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [] });
       if (path === '/api/keyword-categories' && init?.method === 'POST') {
         const body = JSON.parse(String(init.body)) as { name: string; keywords: string[] };
         categories = [
@@ -586,7 +472,6 @@ describe('Phase 4 pages', () => {
         const path = String(input);
         calls.push(path);
         if (path === '/api/auth/me') return jsonResponse(200, { user: member });
-        if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [] });
         if (path.startsWith('/api/alert-rules')) {
           return jsonResponse(200, { rules: [memberRule], page: 1, pageSize: 25, total: 1 });
         }
@@ -607,32 +492,15 @@ describe('Phase 4 pages', () => {
     expect(calls).toContain('/api/alert-rules');
   });
 
-  it('lets a member apply a custom topic to their rule as a category snapshot', async () => {
+  it('lets a member choose fixed and keyword categories directly for a rule', async () => {
     const member = { ...user, name: 'Mina', role: 'member' };
     const keywordCategoryId = '00000000-0000-4000-8000-000000000040';
-    const memberSet = {
-      id: '00000000-0000-4000-8000-000000000030',
-      name: 'Mina topics',
-      categoryKeys: ['Hospitals and industry'],
-      keywordCategoryIds: [keywordCategoryId],
-      createdAt: '2026-11-04T08:00:00.000Z',
-      updatedAt: '2026-11-04T08:00:00.000Z',
-    };
-    const emptySet = {
-      id: '00000000-0000-4000-8000-000000000031',
-      name: 'Empty custom topic',
-      categoryKeys: [],
-      keywordCategoryIds: [],
-      createdAt: '2026-11-04T08:00:00.000Z',
-      updatedAt: '2026-11-04T08:00:00.000Z',
-    };
     let savedRule: Record<string, unknown> | null = null;
+    const calls: string[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
+      calls.push(path);
       if (path === '/api/auth/me') return jsonResponse(200, { user: member });
-      if (path === '/api/topic-sets') {
-        return jsonResponse(200, { topicSets: [memberSet, emptySet] });
-      }
       if (path === '/api/keyword-categories') {
         return jsonResponse(200, {
           categories: [
@@ -671,69 +539,46 @@ describe('Phase 4 pages', () => {
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: 'Alerts & Schedule' })).toBeInTheDocument();
-    await screen.findByRole('heading', { name: 'Mina topics' });
-    const emptyTopic = screen
-      .getByRole('heading', { name: 'Empty custom topic' })
-      .closest('article');
-    if (!emptyTopic) throw new Error('Empty custom topic card was not rendered.');
-    expect(within(emptyTopic).getByRole('button', { name: 'Apply to current rule' })).toBeEnabled();
-    expect(screen.queryByText(/cannot be applied to a rule/i)).not.toBeInTheDocument();
-    expect(
-      screen.getByText(/rules keep a snapshot of the categories you apply/i),
-    ).toBeInTheDocument();
-
-    const memberTopic = screen.getByRole('heading', { name: 'Mina topics' }).closest('article');
-    if (!memberTopic) throw new Error('Member custom topic card was not rendered.');
-    fireEvent.click(within(memberTopic).getByRole('button', { name: 'Apply to current rule' }));
-    fireEvent.change(screen.getByLabelText('Local time'), { target: { value: '09:45' } });
-    fireEvent.change(screen.getByLabelText('Timezone'), {
-      target: { value: 'America/New_York' },
-    });
-    fireEvent.click(screen.getByLabelText('Sunday'));
+    const ruleForm = screen.getByRole('heading', { name: 'New alert rule' }).closest('form');
+    if (!ruleForm) throw new Error('Alert rule form was not rendered.');
+    fireEvent.click(within(ruleForm).getByLabelText('Hospitals and industry'));
+    fireEvent.click(within(ruleForm).getByLabelText('Oncology updates'));
     fireEvent.click(screen.getByRole('button', { name: 'Save rule' }));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        '/api/alert-rules',
-        expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({
-            kind: 'digest',
-            daysOfWeek: [1, 2, 3, 4, 5, 6],
-            timeLocal: '09:45',
-            timezone: 'America/New_York',
-            topics: ['Hospitals and industry'],
-            channels: ['email'],
-            active: true,
-            keywordCategoryIds: [keywordCategoryId],
-            topicSetId: memberSet.id,
-          }),
-        }),
-      );
+      expect(savedRule).toMatchObject({
+        topics: ['Hospitals and industry'],
+        keywordCategoryIds: [keywordCategoryId],
+      });
     });
     expect(
-      await screen.findByRole('heading', { name: 'Digest · 09:45 America/New_York' }),
+      await screen.findByText('Topics: Hospitals and industry · Channels: email'),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText('Topics: Hospitals and industry · Channels: email'),
-    ).toBeInTheDocument();
+    expect(calls).not.toContain('/api/topic-sets');
   });
 
   it('clears the topic reference when rule categories are edited directly', async () => {
     const member = { ...user, name: 'Mina', role: 'member' };
     const keywordCategoryId = '00000000-0000-4000-8000-000000000041';
-    const memberSet = {
-      id: '00000000-0000-4000-8000-000000000042',
-      name: 'Mina topics',
-      categoryKeys: ['Hospitals and industry'],
+    const existingRule = {
+      id: '00000000-0000-4000-8000-000000000043',
+      kind: 'digest',
+      daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+      timeLocal: '08:00',
+      timezone: 'Asia/Kolkata',
+      topics: ['Hospitals and industry'],
+      channels: ['email'],
+      active: true,
       keywordCategoryIds: [keywordCategoryId],
+      topicSetId: '00000000-0000-4000-8000-000000000042',
       createdAt: '2026-11-04T08:00:00.000Z',
-      updatedAt: '2026-11-04T08:00:00.000Z',
     };
+    let updatedRule: Record<string, unknown> | null = null;
+    const calls: [RequestInfo | URL, RequestInit | undefined][] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
+      calls.push([input, init]);
       if (path === '/api/auth/me') return jsonResponse(200, { user: member });
-      if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [memberSet] });
       if (path === '/api/keyword-categories') {
         return jsonResponse(200, {
           categories: [
@@ -747,17 +592,21 @@ describe('Phase 4 pages', () => {
           ],
         });
       }
-      if (path === '/api/alert-rules' && init?.method === 'POST') {
-        return jsonResponse(201, {
-          rule: {
-            ...JSON.parse(String(init.body)),
-            id: '00000000-0000-4000-8000-000000000043',
-            createdAt: '2026-11-04T08:00:00.000Z',
-          },
-        });
+      if (path === `/api/alert-rules/${existingRule.id}` && init?.method === 'PATCH') {
+        updatedRule = {
+          ...JSON.parse(String(init.body)),
+          id: existingRule.id,
+          createdAt: existingRule.createdAt,
+        };
+        return jsonResponse(200, { rule: updatedRule });
       }
       if (path.startsWith('/api/alert-rules')) {
-        return jsonResponse(200, { rules: [], page: 1, pageSize: 25, total: 0 });
+        return jsonResponse(200, {
+          rules: [updatedRule ?? existingRule],
+          page: 1,
+          pageSize: 25,
+          total: 1,
+        });
       }
       return jsonResponse(204, {});
     });
@@ -766,33 +615,28 @@ describe('Phase 4 pages', () => {
 
     render(<App />);
 
-    const topic = await screen.findByRole('heading', { name: 'Mina topics' });
-    const topicCard = topic.closest('article');
-    if (!topicCard) throw new Error('Custom topic card was not rendered.');
-    fireEvent.click(within(topicCard).getByRole('button', { name: 'Apply to current rule' }));
+    const savedRuleHeading = await screen.findByRole('heading', {
+      name: 'Digest · 08:00 Asia/Kolkata',
+    });
+    const savedRuleCard = savedRuleHeading.closest('article');
+    if (!savedRuleCard) throw new Error('Saved rule card was not rendered.');
+    fireEvent.click(within(savedRuleCard).getByRole('button', { name: 'Edit' }));
     fireEvent.click(screen.getByLabelText('Drugs and approvals'));
     fireEvent.click(screen.getByLabelText('Oncology updates'));
-    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        '/api/alert-rules',
-        expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({
-            kind: 'digest',
-            daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
-            timeLocal: '08:00',
-            timezone: 'Asia/Kolkata',
-            topics: ['Hospitals and industry', 'Drugs and approvals'],
-            channels: ['email'],
-            active: true,
-            keywordCategoryIds: [],
-            topicSetId: null,
-          }),
-        }),
-      );
+      expect(updatedRule).toMatchObject({
+        topics: ['Hospitals and industry', 'Drugs and approvals'],
+        keywordCategoryIds: [],
+        topicSetId: null,
+      });
     });
+    expect(calls).toContainEqual([
+      `/api/alert-rules/${existingRule.id}`,
+      expect.objectContaining({ method: 'PATCH' }),
+    ]);
+    expect(calls.some(([input]) => String(input) === '/api/topic-sets')).toBe(false);
   });
 
   it('lets a recipient unsubscribe from the public token page', async () => {
