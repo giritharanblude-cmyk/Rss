@@ -291,6 +291,7 @@ describe('Phase 4 pages', () => {
             topics: [],
             channels: ['email'],
             active: true,
+            topicSetId: '00000000-0000-4000-8000-000000000033',
             keywordCategoryIds: [],
           }),
         }),
@@ -801,6 +802,7 @@ describe('Phase 4 pages', () => {
             channels: ['email'],
             active: true,
             keywordCategoryIds: [keywordCategoryId],
+            topicSetId: memberSet.id,
           }),
         }),
       );
@@ -811,6 +813,82 @@ describe('Phase 4 pages', () => {
     expect(
       screen.getByText('Topics: Hospitals and industry · Channels: email'),
     ).toBeInTheDocument();
+  });
+
+  it('clears the topic reference when rule categories are edited directly', async () => {
+    const member = { ...user, name: 'Mina', role: 'member' };
+    const keywordCategoryId = '00000000-0000-4000-8000-000000000041';
+    const memberSet = {
+      id: '00000000-0000-4000-8000-000000000042',
+      name: 'Mina topics',
+      categoryKeys: ['Hospitals and industry'],
+      keywordCategoryIds: [keywordCategoryId],
+      createdAt: '2026-11-04T08:00:00.000Z',
+      updatedAt: '2026-11-04T08:00:00.000Z',
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === '/api/auth/me') return jsonResponse(200, { user: member });
+      if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [memberSet] });
+      if (path === '/api/keyword-categories') {
+        return jsonResponse(200, {
+          categories: [
+            {
+              id: keywordCategoryId,
+              name: 'Oncology updates',
+              keywords: ['oncology'],
+              createdAt: '2026-11-04T08:00:00.000Z',
+              updatedAt: '2026-11-04T08:00:00.000Z',
+            },
+          ],
+        });
+      }
+      if (path === '/api/alert-rules' && init?.method === 'POST') {
+        return jsonResponse(201, {
+          rule: {
+            ...JSON.parse(String(init.body)),
+            id: '00000000-0000-4000-8000-000000000043',
+            createdAt: '2026-11-04T08:00:00.000Z',
+          },
+        });
+      }
+      if (path.startsWith('/api/alert-rules')) {
+        return jsonResponse(200, { rules: [], page: 1, pageSize: 25, total: 0 });
+      }
+      return jsonResponse(204, {});
+    });
+    window.history.pushState({}, '', '/alerts');
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+
+    const topic = await screen.findByRole('heading', { name: 'Mina topics' });
+    const topicCard = topic.closest('article');
+    if (!topicCard) throw new Error('Custom topic card was not rendered.');
+    fireEvent.click(within(topicCard).getByRole('button', { name: 'Apply to current rule' }));
+    fireEvent.click(screen.getByLabelText('Drugs and approvals'));
+    fireEvent.click(screen.getByLabelText('Oncology updates'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/alert-rules',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            kind: 'digest',
+            daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+            timeLocal: '08:00',
+            timezone: 'Asia/Kolkata',
+            topics: ['Hospitals and industry', 'Drugs and approvals'],
+            channels: ['email'],
+            active: true,
+            keywordCategoryIds: [],
+            topicSetId: null,
+          }),
+        }),
+      );
+    });
   });
 
   it('lets a recipient unsubscribe from the public token page', async () => {

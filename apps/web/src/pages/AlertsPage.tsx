@@ -177,12 +177,13 @@ export function AlertsPage() {
   }
 
   function toggleTopic(topic: AlertRuleInput['topics'][number]) {
-    updateList(
-      'topics',
-      values.topics.includes(topic)
+    setValues({
+      ...values,
+      topics: values.topics.includes(topic)
         ? values.topics.filter((value) => value !== topic)
         : [...values.topics, topic],
-    );
+      topicSetId: null,
+    });
   }
 
   function applyTopicSet(topicSet: TopicSet) {
@@ -190,6 +191,7 @@ export function AlertsPage() {
       ...values,
       topics: [...topicSet.categoryKeys],
       keywordCategoryIds: [...topicSet.keywordCategoryIds],
+      topicSetId: topicSet.id,
     });
     setError(null);
   }
@@ -265,10 +267,13 @@ export function AlertsPage() {
 
   function toggleKeywordCategory(id: string) {
     const selected = values.keywordCategoryIds ?? [];
-    updateList(
-      'keywordCategoryIds',
-      selected.includes(id) ? selected.filter((value) => value !== id) : [...selected, id],
-    );
+    setValues({
+      ...values,
+      keywordCategoryIds: selected.includes(id)
+        ? selected.filter((value) => value !== id)
+        : [...selected, id],
+      topicSetId: null,
+    });
   }
 
   function editKeywordCategory(category: KeywordCategory) {
@@ -724,7 +729,7 @@ export function AlertsPage() {
             <button
               type="button"
               className="button-secondary"
-              onClick={() => updateList('topics', [])}
+              onClick={() => setValues({ ...values, topics: [], topicSetId: null })}
             >
               Clear rule categories
             </button>
@@ -752,7 +757,7 @@ export function AlertsPage() {
             <button
               type="button"
               className="button-secondary"
-              onClick={() => updateList('keywordCategoryIds', [])}
+              onClick={() => setValues({ ...values, keywordCategoryIds: [], topicSetId: null })}
             >
               Clear keyword categories
             </button>

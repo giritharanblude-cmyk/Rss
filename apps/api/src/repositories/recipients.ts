@@ -23,6 +23,13 @@ export class KeywordCategoryOwnerError extends Error {
   }
 }
 
+export class TopicSetOwnerError extends Error {
+  constructor() {
+    super('Choose a topic that belongs to your account.');
+    this.name = 'TopicSetOwnerError';
+  }
+}
+
 export class KeywordCategoryConflictError extends Error {
   constructor() {
     super('A category with this name already exists.');
@@ -50,22 +57,13 @@ export type RecipientRecord = RecipientInput & {
 
 export const accountDeliveryRecipientNote = 'Manual delivery to account owner';
 
-export type AlertRuleRecord = Omit<AlertRuleInput, 'keywordCategoryIds'> & {
+export type AlertRuleRecord = Omit<AlertRuleInput, 'keywordCategoryIds' | 'topicSetId'> & {
   keywordCategoryIds: string[];
+  topicSetId: string | null;
   id: string;
   ownerUserId: string;
   createdAt: Date;
 };
-
-export function topicSetMatchesRule(topicSet: TopicSetRecord, rule: AlertRuleRecord): boolean {
-  const sameSelection = (left: string[], right: string[]) =>
-    left.length === right.length && left.every((value) => right.includes(value));
-  return (
-    (topicSet.categoryKeys.length > 0 || topicSet.keywordCategoryIds.length > 0) &&
-    sameSelection(topicSet.categoryKeys, rule.topics) &&
-    sameSelection(topicSet.keywordCategoryIds, rule.keywordCategoryIds)
-  );
-}
 
 export type PreviewNewsRecord = {
   id: string;

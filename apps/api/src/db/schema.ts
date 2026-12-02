@@ -230,12 +230,16 @@ export const alertRules = pgTable(
     daysOfWeek: integer('days_of_week').array().notNull().default([]),
     timeLocal: text('time_local').notNull().default('08:00'),
     timezone: text('timezone').notNull().default('Asia/Kolkata'),
+    topicSetId: uuid('topic_set_id').references(() => topicSets.id, { onDelete: 'restrict' }),
     topics: text('topics').array().notNull().default([]),
     channels: recipientChannel('channels').array().notNull().default([]),
     active: boolean('active').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('alert_rules_owner_user_id_idx').on(table.ownerUserId)],
+  (table) => [
+    index('alert_rules_owner_user_id_idx').on(table.ownerUserId),
+    index('alert_rules_topic_set_id_idx').on(table.topicSetId),
+  ],
 );
 
 export const alertRuleKeywordCategories = pgTable(

@@ -26,6 +26,7 @@ import { HttpError } from '../errors';
 import {
   KeywordCategoryConflictError,
   KeywordCategoryOwnerError,
+  TopicSetOwnerError,
 } from '../repositories/recipients';
 import type {
   AlertRuleRecord,
@@ -98,6 +99,9 @@ async function categoryOperation<T>(operation: Promise<T>): Promise<T> {
     return await operation;
   } catch (error) {
     if (error instanceof KeywordCategoryOwnerError) {
+      throw new HttpError(400, error.message);
+    }
+    if (error instanceof TopicSetOwnerError) {
       throw new HttpError(400, error.message);
     }
     if (error instanceof KeywordCategoryConflictError) {
