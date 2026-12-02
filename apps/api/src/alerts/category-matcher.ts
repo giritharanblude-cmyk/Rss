@@ -8,14 +8,18 @@ function normalizedKeyword(value: string): string {
   return value.trim().replace(/\s+/g, ' ');
 }
 
+export function splitKeywordTerms(keywords: readonly string[]): string[] {
+  return keywords.flatMap((keyword) => keyword.split(',').map(normalizedKeyword).filter(Boolean));
+}
+
 export function matchesKeywordCategory(
   category: Pick<KeywordCategoryRecord, 'keywords'>,
   headline: string,
   summary: string,
 ): boolean {
   const text = `${headline} ${summary}`;
-  return category.keywords.some((keyword) => {
-    const phrase = normalizedKeyword(keyword).split(' ').map(escapeRegExp).join('\\s+');
+  return splitKeywordTerms(category.keywords).some((keyword) => {
+    const phrase = keyword.split(' ').map(escapeRegExp).join('\\s+');
     return new RegExp(`(^|[^\\p{L}\\p{N}])${phrase}(?=$|[^\\p{L}\\p{N}])`, 'iu').test(text);
   });
 }

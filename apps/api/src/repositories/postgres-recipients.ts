@@ -19,7 +19,7 @@ import {
   topicSetKeywordCategories,
   topicSets,
 } from '../db/schema';
-import { postgresKeywordPattern } from '../alerts/category-matcher';
+import { postgresKeywordPattern, splitKeywordTerms } from '../alerts/category-matcher';
 import {
   decryptRecipientContact,
   encryptRecipientContact,
@@ -806,7 +806,7 @@ export class PostgresRecipientRepository
     limit: number;
   }): Promise<PreviewNewsRecord[]> {
     const keywordMatches = options.keywordCategories.flatMap((category) =>
-      category.keywords.map((keyword) => {
+      splitKeywordTerms(category.keywords).map((keyword) => {
         const pattern = postgresKeywordPattern(keyword);
         return or(
           sql`${newsItems.headline} ~* ${pattern}`,

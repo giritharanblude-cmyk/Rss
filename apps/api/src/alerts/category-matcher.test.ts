@@ -22,6 +22,14 @@ describe('keyword category matching', () => {
     expect(matchesKeywordCategory(category, 'Sportsmanship award announced', '')).toBe(false);
   });
 
+  it('matches separate terms in legacy comma-separated keywords and ignores empty parts', () => {
+    const legacyCategory = { keywords: ['Cricket, india, dhoni'] };
+
+    expect(matchesKeywordCategory(legacyCategory, 'Dhoni joins the team', '')).toBe(true);
+    expect(matchesKeywordCategory(legacyCategory, 'Dhonic joins the team', '')).toBe(false);
+    expect(matchesKeywordCategory({ keywords: [' , , '] }, 'General update', '')).toBe(false);
+  });
+
   it('builds a parameter-ready PostgreSQL word/phrase pattern', () => {
     expect(postgresKeywordPattern('test match')).toBe(
       '(^|[^[:alnum:]])test[[:space:]]+match($|[^[:alnum:]])',

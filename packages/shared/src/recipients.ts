@@ -14,10 +14,22 @@ const keywordSchema = z
   .max(120)
   .transform((value) => value.replace(/\s+/g, ' '));
 
+const keywordListSchema = z
+  .array(z.string())
+  .transform((keywords) =>
+    keywords.flatMap((keyword) =>
+      keyword
+        .split(/,|\r?\n/)
+        .map((part) => part.trim())
+        .filter(Boolean),
+    ),
+  )
+  .pipe(z.array(keywordSchema).min(1, 'Add at least one keyword or phrase.').max(50));
+
 export const keywordCategoryInputSchema = z
   .object({
     name: z.string().trim().min(1, 'Enter a category name').max(80),
-    keywords: z.array(keywordSchema).min(1, 'Add at least one keyword or phrase.').max(50),
+    keywords: keywordListSchema,
   })
   .refine(
     (value) =>
