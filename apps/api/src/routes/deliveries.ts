@@ -51,7 +51,7 @@ export function registerDeliveryRoutes(app: FastifyInstance, options: DeliveryRo
       ...(filters.channel ? { channel: filters.channel } : {}),
       ...(filters.recipientId ? { recipientId: filters.recipientId } : {}),
       ...(filters.status ? { status: filters.status } : {}),
-      ownerUserId: user.role === 'master' ? undefined : user.id,
+      ownerUserId: user.id,
       page: filters.page,
       pageSize: filters.pageSize,
     });
@@ -74,7 +74,7 @@ export function registerDeliveryRoutes(app: FastifyInstance, options: DeliveryRo
       ...(filters.channel ? { channel: filters.channel } : {}),
       ...(filters.recipientId ? { recipientId: filters.recipientId } : {}),
       ...(filters.status ? { status: filters.status } : {}),
-      ownerUserId: user.role === 'master' ? undefined : user.id,
+      ownerUserId: user.id,
     };
     const first = await options.deliveries.list({ ...dateFilters, page: 1, pageSize: 100 });
     if (first.total > 5000) {
@@ -122,7 +122,7 @@ export function registerDeliveryRoutes(app: FastifyInstance, options: DeliveryRo
       ...(filters.channel ? { channel: filters.channel } : {}),
       ...(filters.recipientId ? { recipientId: filters.recipientId } : {}),
       ...(filters.status ? { status: filters.status } : {}),
-      ownerUserId: user.role === 'master' ? undefined : user.id,
+      ownerUserId: user.id,
     };
     const first = await options.deliveries.list({ ...dateFilters, page: 1, pageSize: 100 });
     if (first.total > 5000) {

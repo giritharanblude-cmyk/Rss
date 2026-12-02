@@ -214,7 +214,9 @@ export class PostgresDeliveryRepository implements DeliveryRepository {
       ...(filters.toExclusive ? [lt(deliveries.queuedAt, filters.toExclusive)] : []),
       ...(filters.channel ? [eq(deliveries.channel, filters.channel)] : []),
       ...(filters.recipientId ? [eq(deliveries.recipientId, filters.recipientId)] : []),
-      ...(filters.ownerUserId ? [eq(deliveries.ownerUserId, filters.ownerUserId)] : []),
+      ...(filters.ownerUserId !== undefined
+        ? [eq(deliveries.ownerUserId, filters.ownerUserId)]
+        : []),
       ...(filters.status ? [eq(deliveries.status, filters.status)] : []),
     ];
     const where = conditions.length ? and(...conditions) : undefined;
