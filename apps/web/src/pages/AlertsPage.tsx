@@ -414,19 +414,6 @@ export function AlertsPage() {
                 categories you apply.
               </p>
             </div>
-            {!topicSetFormOpen ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setTopicSetValues(blankTopicSet);
-                  setEditingTopicSetId(null);
-                  setTopicSetError(null);
-                  setTopicSetFormOpen(true);
-                }}
-              >
-                Add custom topic
-              </button>
-            ) : null}
           </div>
           <section aria-labelledby="default-topics-heading">
             <h3 id="default-topics-heading">Default topics</h3>
