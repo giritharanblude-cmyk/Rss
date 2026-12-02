@@ -139,7 +139,7 @@ describe('owner-scoped topic presets', () => {
     expect(duplicate.statusCode).toBe(400);
   });
 
-  it('keeps a rule’s category snapshot when its custom topic is deleted', async () => {
+  it('refuses deletion when a same-owner rule uses the topic categories', async () => {
     context = await createTestContext();
     const member = await seedMember(context.users, {
       name: 'Mina',
@@ -147,11 +147,23 @@ describe('owner-scoped topic presets', () => {
       password: 'member-password-1',
     });
     const memberCookie = await login(member.name, 'member-password-1');
+    const category = await context.app.inject({
+      method: 'POST',
+      url: '/api/keyword-categories',
+      headers: { cookie: memberCookie },
+      payload: { name: 'Oncology updates', keywords: ['oncology'] },
+    });
+    expect(category.statusCode).toBe(201);
+    const keywordCategoryId = category.json().category.id as string;
     const topicSet = await context.app.inject({
       method: 'POST',
       url: '/api/topic-sets',
       headers: { cookie: memberCookie },
-      payload: { name: 'Hospital updates', categoryKeys: ['Hospitals and industry'] },
+      payload: {
+        name: 'Hospital updates',
+        categoryKeys: ['Hospitals and industry'],
+        keywordCategoryIds: [keywordCategoryId],
+      },
     });
     const rule = await context.app.inject({
       method: 'POST',
@@ -163,6 +175,7 @@ describe('owner-scoped topic presets', () => {
         timeLocal: '09:00',
         timezone: 'Asia/Kolkata',
         topics: ['Hospitals and industry'],
+        keywordCategoryIds: [keywordCategoryId],
         channels: ['email'],
         active: true,
       },
@@ -171,7 +184,7 @@ describe('owner-scoped topic presets', () => {
     expect(rule.statusCode).toBe(201);
 
     const topicSetId = (topicSet.json() as { topicSet: { id: string } }).topicSet.id;
-    const deleted = await context.app.inject({
+    const deletion = await context.app.inject({
       method: 'DELETE',
       url: `/api/topic-sets/${topicSetId}`,
       headers: { cookie: memberCookie },
@@ -182,9 +195,13 @@ describe('owner-scoped topic presets', () => {
       headers: { cookie: memberCookie },
     });
 
-    expect(deleted.statusCode).toBe(204);
-    expect((rules.json() as { rules: { topics: string[] }[] }).rules[0]?.topics).toEqual([
-      'Hospitals and industry',
-    ]);
+    expect(deletion.statusCode).toBe(409);
+    expect(deletion.json().error).toBe('This topic is used by a rule. Change the rule first.');
+    expect(
+      (rules.json() as { rules: { topics: string[]; keywordCategoryIds: string[] }[] }).rules[0],
+    ).toMatchObject({
+      topics: ['Hospitals and industry'],
+      keywordCategoryIds: [keywordCategoryId],
+    });
   });
 });

@@ -26,7 +26,11 @@ import {
   validateSettingsEncryptionKey,
 } from '../settings/secrets';
 import type { NewsCategory } from '../rss/categories';
-import { KeywordCategoryConflictError, KeywordCategoryOwnerError } from './recipients';
+import {
+  KeywordCategoryConflictError,
+  KeywordCategoryOwnerError,
+  topicSetMatchesRule,
+} from './recipients';
 import type {
   AlertPreviewRepository,
   AlertRuleRecord,
@@ -37,6 +41,7 @@ import type {
   RecipientRecord,
   RecipientRepository,
   TopicSetRecord,
+  TopicSetDeleteResult,
 } from './recipients';
 import { accountDeliveryRecipientNote } from './recipients';
 
@@ -339,12 +344,80 @@ export class PostgresRecipientRepository
     });
   }
 
-  async deleteTopicSet(id: string, ownerUserId: string): Promise<boolean> {
-    const rows = await this.db
-      .delete(topicSets)
-      .where(and(eq(topicSets.id, id), eq(topicSets.ownerUserId, ownerUserId)))
-      .returning({ id: topicSets.id });
-    return rows.length === 1;
+  async deleteTopicSet(id: string, ownerUserId: string): Promise<TopicSetDeleteResult> {
+    return this.db.transaction(async (tx) => {
+      const topicRows = await tx
+        .select()
+        .from(topicSets)
+        .where(and(eq(topicSets.id, id), eq(topicSets.ownerUserId, ownerUserId)))
+        .limit(1)
+        .for('update');
+      const topicRow = topicRows[0];
+      if (!topicRow) return 'not-found';
+
+      const topicLinks = await tx
+        .select({ keywordCategoryId: topicSetKeywordCategories.keywordCategoryId })
+        .from(topicSetKeywordCategories)
+        .innerJoin(
+          keywordCategories,
+          eq(topicSetKeywordCategories.keywordCategoryId, keywordCategories.id),
+        )
+        .where(
+          and(
+            eq(topicSetKeywordCategories.topicSetId, id),
+            eq(keywordCategories.ownerUserId, ownerUserId),
+          ),
+        );
+      const rules = await tx
+        .select()
+        .from(alertRules)
+        .where(eq(alertRules.ownerUserId, ownerUserId));
+      const ruleLinks = rules.length
+        ? await tx
+            .select({
+              alertRuleId: alertRuleKeywordCategories.alertRuleId,
+              keywordCategoryId: alertRuleKeywordCategories.keywordCategoryId,
+            })
+            .from(alertRuleKeywordCategories)
+            .innerJoin(alertRules, eq(alertRuleKeywordCategories.alertRuleId, alertRules.id))
+            .innerJoin(
+              keywordCategories,
+              eq(alertRuleKeywordCategories.keywordCategoryId, keywordCategories.id),
+            )
+            .where(
+              and(
+                inArray(
+                  alertRuleKeywordCategories.alertRuleId,
+                  rules.map((rule) => rule.id),
+                ),
+                eq(keywordCategories.ownerUserId, ownerUserId),
+              ),
+            )
+        : [];
+      const idsByRule = new Map<string, string[]>();
+      for (const link of ruleLinks) {
+        const ids = idsByRule.get(link.alertRuleId) ?? [];
+        ids.push(link.keywordCategoryId);
+        idsByRule.set(link.alertRuleId, ids);
+      }
+      const topic = toTopicSet(
+        topicRow,
+        topicLinks.map((link) => link.keywordCategoryId),
+      );
+      if (
+        rules.some((rule) =>
+          topicSetMatchesRule(topic, toAlertRule(rule, idsByRule.get(rule.id) ?? [])),
+        )
+      ) {
+        return 'referenced';
+      }
+
+      const deleted = await tx
+        .delete(topicSets)
+        .where(and(eq(topicSets.id, id), eq(topicSets.ownerUserId, ownerUserId)))
+        .returning({ id: topicSets.id });
+      return deleted.length === 1 ? 'deleted' : 'not-found';
+    });
   }
 
   async listRecipients(query?: string, ownerUserId?: string): Promise<RecipientRecord[]> {

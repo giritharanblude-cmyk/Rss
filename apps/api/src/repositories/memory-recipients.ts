@@ -8,7 +8,11 @@ import type {
 import { matchesKeywordCategory } from '../alerts/category-matcher';
 import type { NewsCategory } from '../rss/categories';
 import type { DashboardRepository } from './dashboard';
-import { KeywordCategoryConflictError, KeywordCategoryOwnerError } from './recipients';
+import {
+  KeywordCategoryConflictError,
+  KeywordCategoryOwnerError,
+  topicSetMatchesRule,
+} from './recipients';
 import type {
   AlertPreviewRepository,
   AlertRuleRecord,
@@ -19,6 +23,7 @@ import type {
   RecipientRecord,
   RecipientRepository,
   TopicSetRecord,
+  TopicSetDeleteResult,
 } from './recipients';
 import { accountDeliveryRecipientNote } from './recipients';
 
@@ -155,10 +160,18 @@ export class MemoryRecipientRepository
     return cloneTopicSet(updated);
   }
 
-  async deleteTopicSet(id: string, ownerUserId: string): Promise<boolean> {
+  async deleteTopicSet(id: string, ownerUserId: string): Promise<TopicSetDeleteResult> {
     const current = this.topicSets.get(id);
-    if (!current || current.ownerUserId !== ownerUserId) return false;
-    return this.topicSets.delete(id);
+    if (!current || current.ownerUserId !== ownerUserId) return 'not-found';
+    if (
+      [...this.rules.values()].some(
+        (rule) => rule.ownerUserId === ownerUserId && topicSetMatchesRule(current, rule),
+      )
+    ) {
+      return 'referenced';
+    }
+    this.topicSets.delete(id);
+    return 'deleted';
   }
 
   async listRecipients(query?: string, ownerUserId?: string): Promise<RecipientRecord[]> {

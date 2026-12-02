@@ -14,6 +14,7 @@ export type KeywordCategoryRecord = KeywordCategoryInput & {
 };
 
 export type KeywordCategoryDeleteResult = 'deleted' | 'not-found' | 'referenced';
+export type TopicSetDeleteResult = 'deleted' | 'not-found' | 'referenced';
 
 export class KeywordCategoryOwnerError extends Error {
   constructor() {
@@ -56,6 +57,16 @@ export type AlertRuleRecord = Omit<AlertRuleInput, 'keywordCategoryIds'> & {
   createdAt: Date;
 };
 
+export function topicSetMatchesRule(topicSet: TopicSetRecord, rule: AlertRuleRecord): boolean {
+  const sameSelection = (left: string[], right: string[]) =>
+    left.length === right.length && left.every((value) => right.includes(value));
+  return (
+    (topicSet.categoryKeys.length > 0 || topicSet.keywordCategoryIds.length > 0) &&
+    sameSelection(topicSet.categoryKeys, rule.topics) &&
+    sameSelection(topicSet.keywordCategoryIds, rule.keywordCategoryIds)
+  );
+}
+
 export type PreviewNewsRecord = {
   id: string;
   headline: string;
@@ -87,7 +98,7 @@ export type RecipientRepository = {
     input: TopicSetInput,
     ownerUserId: string,
   ): Promise<TopicSetRecord | null>;
-  deleteTopicSet(id: string, ownerUserId: string): Promise<boolean>;
+  deleteTopicSet(id: string, ownerUserId: string): Promise<TopicSetDeleteResult>;
   listRecipients(query?: string, ownerUserId?: string): Promise<RecipientRecord[]>;
   findRecipient(id: string, ownerUserId?: string): Promise<RecipientRecord | null>;
   findByUnsubscribeToken(token: string): Promise<RecipientRecord | null>;
