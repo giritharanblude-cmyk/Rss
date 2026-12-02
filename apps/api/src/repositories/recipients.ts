@@ -14,11 +14,19 @@ export type KeywordCategoryRecord = KeywordCategoryInput & {
 };
 
 export type KeywordCategoryDeleteResult = 'deleted' | 'not-found' | 'referenced';
+export type TopicSetDeleteResult = 'deleted' | 'not-found' | 'referenced';
 
 export class KeywordCategoryOwnerError extends Error {
   constructor() {
     super('Choose categories that belong to your account.');
     this.name = 'KeywordCategoryOwnerError';
+  }
+}
+
+export class TopicSetOwnerError extends Error {
+  constructor() {
+    super('Choose a topic that belongs to your account.');
+    this.name = 'TopicSetOwnerError';
   }
 }
 
@@ -49,8 +57,9 @@ export type RecipientRecord = RecipientInput & {
 
 export const accountDeliveryRecipientNote = 'Manual delivery to account owner';
 
-export type AlertRuleRecord = Omit<AlertRuleInput, 'keywordCategoryIds'> & {
+export type AlertRuleRecord = Omit<AlertRuleInput, 'keywordCategoryIds' | 'topicSetId'> & {
   keywordCategoryIds: string[];
+  topicSetId: string | null;
   id: string;
   ownerUserId: string;
   createdAt: Date;
@@ -87,7 +96,7 @@ export type RecipientRepository = {
     input: TopicSetInput,
     ownerUserId: string,
   ): Promise<TopicSetRecord | null>;
-  deleteTopicSet(id: string, ownerUserId: string): Promise<boolean>;
+  deleteTopicSet(id: string, ownerUserId: string): Promise<TopicSetDeleteResult>;
   listRecipients(query?: string, ownerUserId?: string): Promise<RecipientRecord[]>;
   findRecipient(id: string, ownerUserId?: string): Promise<RecipientRecord | null>;
   findByUnsubscribeToken(token: string): Promise<RecipientRecord | null>;

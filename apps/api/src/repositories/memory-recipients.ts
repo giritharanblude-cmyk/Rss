@@ -8,7 +8,11 @@ import type {
 import { matchesKeywordCategory } from '../alerts/category-matcher';
 import type { NewsCategory } from '../rss/categories';
 import type { DashboardRepository } from './dashboard';
-import { KeywordCategoryConflictError, KeywordCategoryOwnerError } from './recipients';
+import {
+  KeywordCategoryConflictError,
+  KeywordCategoryOwnerError,
+  TopicSetOwnerError,
+} from './recipients';
 import type {
   AlertPreviewRepository,
   AlertRuleRecord,
@@ -19,6 +23,7 @@ import type {
   RecipientRecord,
   RecipientRepository,
   TopicSetRecord,
+  TopicSetDeleteResult,
 } from './recipients';
 import { accountDeliveryRecipientNote } from './recipients';
 
@@ -155,10 +160,18 @@ export class MemoryRecipientRepository
     return cloneTopicSet(updated);
   }
 
-  async deleteTopicSet(id: string, ownerUserId: string): Promise<boolean> {
+  async deleteTopicSet(id: string, ownerUserId: string): Promise<TopicSetDeleteResult> {
     const current = this.topicSets.get(id);
-    if (!current || current.ownerUserId !== ownerUserId) return false;
-    return this.topicSets.delete(id);
+    if (!current || current.ownerUserId !== ownerUserId) return 'not-found';
+    if (
+      [...this.rules.values()].some(
+        (rule) => rule.ownerUserId === ownerUserId && rule.topicSetId === id,
+      )
+    ) {
+      return 'referenced';
+    }
+    this.topicSets.delete(id);
+    return 'deleted';
   }
 
   async listRecipients(query?: string, ownerUserId?: string): Promise<RecipientRecord[]> {
@@ -308,9 +321,12 @@ export class MemoryRecipientRepository
   ): Promise<AlertRuleRecord> {
     const keywordCategoryIds = input.keywordCategoryIds ?? [];
     this.assertOwnedKeywordCategoryIds(keywordCategoryIds, ownerUserId);
+    const topicSetId = input.topicSetId ?? null;
+    this.assertOwnedTopicSetId(topicSetId, ownerUserId);
     const record: AlertRuleRecord = {
       ...input,
       keywordCategoryIds: [...keywordCategoryIds],
+      topicSetId,
       id: randomUUID(),
       ownerUserId,
       createdAt: new Date(),
@@ -328,9 +344,12 @@ export class MemoryRecipientRepository
     if (!current || (ownerUserId && current.ownerUserId !== ownerUserId)) return null;
     const keywordCategoryIds = input.keywordCategoryIds ?? [];
     this.assertOwnedKeywordCategoryIds(keywordCategoryIds, current.ownerUserId);
+    const topicSetId = input.topicSetId === undefined ? current.topicSetId : input.topicSetId;
+    this.assertOwnedTopicSetId(topicSetId, current.ownerUserId);
     const updated = {
       ...input,
       keywordCategoryIds: [...keywordCategoryIds],
+      topicSetId,
       id,
       ownerUserId: current.ownerUserId,
       createdAt: current.createdAt,
@@ -421,6 +440,12 @@ export class MemoryRecipientRepository
       })
     ) {
       throw new KeywordCategoryOwnerError();
+    }
+  }
+
+  private assertOwnedTopicSetId(id: string | null, ownerUserId: string): void {
+    if (id && this.topicSets.get(id)?.ownerUserId !== ownerUserId) {
+      throw new TopicSetOwnerError();
     }
   }
 

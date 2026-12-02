@@ -26,6 +26,7 @@ import { HttpError } from '../errors';
 import {
   KeywordCategoryConflictError,
   KeywordCategoryOwnerError,
+  TopicSetOwnerError,
 } from '../repositories/recipients';
 import type {
   AlertRuleRecord,
@@ -98,6 +99,9 @@ async function categoryOperation<T>(operation: Promise<T>): Promise<T> {
     return await operation;
   } catch (error) {
     if (error instanceof KeywordCategoryOwnerError) {
+      throw new HttpError(400, error.message);
+    }
+    if (error instanceof TopicSetOwnerError) {
       throw new HttpError(400, error.message);
     }
     if (error instanceof KeywordCategoryConflictError) {
@@ -198,8 +202,12 @@ export function registerRecipientRoutes(
 
   app.delete('/api/topic-sets/:id', async (request, reply) => {
     const user = await readUser(request, options.auth, options.jwtSecret);
-    if (!(await options.recipients.deleteTopicSet(readId(request), user.id))) {
+    const result = await options.recipients.deleteTopicSet(readId(request), user.id);
+    if (result === 'not-found') {
       throw new HttpError(404, 'That topic set was not found.');
+    }
+    if (result === 'referenced') {
+      throw new HttpError(409, 'This topic is used by a rule. Change the rule first.');
     }
     return reply.code(204).send();
   });

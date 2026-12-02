@@ -26,7 +26,11 @@ import {
   validateSettingsEncryptionKey,
 } from '../settings/secrets';
 import type { NewsCategory } from '../rss/categories';
-import { KeywordCategoryConflictError, KeywordCategoryOwnerError } from './recipients';
+import {
+  KeywordCategoryConflictError,
+  KeywordCategoryOwnerError,
+  TopicSetOwnerError,
+} from './recipients';
 import type {
   AlertPreviewRepository,
   AlertRuleRecord,
@@ -37,6 +41,7 @@ import type {
   RecipientRecord,
   RecipientRepository,
   TopicSetRecord,
+  TopicSetDeleteResult,
 } from './recipients';
 import { accountDeliveryRecipientNote } from './recipients';
 
@@ -108,6 +113,7 @@ function toAlertRule(row: AlertRuleRow, keywordCategoryIds: string[] = []): Aler
     daysOfWeek: row.daysOfWeek,
     timeLocal: row.timeLocal,
     timezone: row.timezone,
+    topicSetId: row.topicSetId,
     topics: TOPIC_CATEGORIES.filter((topic) => row.topics.includes(topic)),
     keywordCategoryIds,
     channels: row.channels.filter(
@@ -123,6 +129,15 @@ function isKeywordCategoryNameConflict(error: unknown): boolean {
   const candidate = error as { code?: unknown; constraint?: unknown };
   return (
     candidate.code === '23505' && candidate.constraint === 'keyword_categories_owner_name_unique'
+  );
+}
+
+function isTopicSetReferenced(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { code?: unknown; constraint?: unknown };
+  return (
+    candidate.code === '23001' &&
+    candidate.constraint === 'alert_rules_topic_set_id_topic_sets_id_fk'
   );
 }
 
@@ -339,12 +354,34 @@ export class PostgresRecipientRepository
     });
   }
 
-  async deleteTopicSet(id: string, ownerUserId: string): Promise<boolean> {
-    const rows = await this.db
-      .delete(topicSets)
-      .where(and(eq(topicSets.id, id), eq(topicSets.ownerUserId, ownerUserId)))
-      .returning({ id: topicSets.id });
-    return rows.length === 1;
+  async deleteTopicSet(id: string, ownerUserId: string): Promise<TopicSetDeleteResult> {
+    try {
+      return await this.db.transaction(async (tx) => {
+        const topicRows = await tx
+          .select({ id: topicSets.id })
+          .from(topicSets)
+          .where(and(eq(topicSets.id, id), eq(topicSets.ownerUserId, ownerUserId)))
+          .limit(1)
+          .for('update');
+        if (!topicRows[0]) return 'not-found';
+
+        const references = await tx
+          .select({ id: alertRules.id })
+          .from(alertRules)
+          .where(and(eq(alertRules.topicSetId, id), eq(alertRules.ownerUserId, ownerUserId)))
+          .limit(1);
+        if (references[0]) return 'referenced';
+
+        const deleted = await tx
+          .delete(topicSets)
+          .where(and(eq(topicSets.id, id), eq(topicSets.ownerUserId, ownerUserId)))
+          .returning({ id: topicSets.id });
+        return deleted.length === 1 ? 'deleted' : 'not-found';
+      });
+    } catch (error) {
+      if (isTopicSetReferenced(error)) return 'referenced';
+      throw error;
+    }
   }
 
   async listRecipients(query?: string, ownerUserId?: string): Promise<RecipientRecord[]> {
@@ -596,6 +633,7 @@ export class PostgresRecipientRepository
 
   async createAlertRule(input: AlertRuleInput, ownerUserId: string): Promise<AlertRuleRecord> {
     const keywordCategoryIds = input.keywordCategoryIds ?? [];
+    const topicSetId = input.topicSetId ?? null;
     return this.db.transaction(async (tx) => {
       if (keywordCategoryIds.length) {
         const owned = await tx
@@ -611,11 +649,20 @@ export class PostgresRecipientRepository
           throw new KeywordCategoryOwnerError();
         }
       }
+      if (topicSetId) {
+        const ownedTopicSet = await tx
+          .select({ id: topicSets.id })
+          .from(topicSets)
+          .where(and(eq(topicSets.id, topicSetId), eq(topicSets.ownerUserId, ownerUserId)))
+          .limit(1);
+        if (!ownedTopicSet[0]) throw new TopicSetOwnerError();
+      }
       const rows = await tx
         .insert(alertRules)
         .values({
           kind: input.kind,
           ownerUserId,
+          topicSetId,
           daysOfWeek: [...input.daysOfWeek],
           timeLocal: input.timeLocal,
           timezone: input.timezone,
@@ -646,7 +693,11 @@ export class PostgresRecipientRepository
     const keywordCategoryIds = input.keywordCategoryIds ?? [];
     return this.db.transaction(async (tx) => {
       const current = await tx
-        .select({ id: alertRules.id, ownerUserId: alertRules.ownerUserId })
+        .select({
+          id: alertRules.id,
+          ownerUserId: alertRules.ownerUserId,
+          topicSetId: alertRules.topicSetId,
+        })
         .from(alertRules)
         .where(
           and(
@@ -656,6 +707,7 @@ export class PostgresRecipientRepository
         )
         .limit(1);
       if (!current[0]) return null;
+      const topicSetId = input.topicSetId === undefined ? current[0].topicSetId : input.topicSetId;
       if (keywordCategoryIds.length) {
         const owned = await tx
           .select({ id: keywordCategories.id })
@@ -670,6 +722,16 @@ export class PostgresRecipientRepository
           throw new KeywordCategoryOwnerError();
         }
       }
+      if (topicSetId) {
+        const ownedTopicSet = await tx
+          .select({ id: topicSets.id })
+          .from(topicSets)
+          .where(
+            and(eq(topicSets.id, topicSetId), eq(topicSets.ownerUserId, current[0].ownerUserId)),
+          )
+          .limit(1);
+        if (!ownedTopicSet[0]) throw new TopicSetOwnerError();
+      }
       const rows = await tx
         .update(alertRules)
         .set({
@@ -677,6 +739,7 @@ export class PostgresRecipientRepository
           daysOfWeek: [...input.daysOfWeek],
           timeLocal: input.timeLocal,
           timezone: input.timezone,
+          topicSetId,
           topics: [...input.topics],
           channels: [...input.channels],
           active: input.active,

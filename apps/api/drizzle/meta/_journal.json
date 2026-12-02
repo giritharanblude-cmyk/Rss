@@ -85,6 +85,13 @@
       "when": 1796115977670,
       "tag": "0012_custom_keyword_categories",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796193748520,
+      "tag": "0013_alert_rule_topic_set",
+      "breakpoints": true
     }
   ]
 }

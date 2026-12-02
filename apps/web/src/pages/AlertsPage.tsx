@@ -38,7 +38,7 @@ const defaultRule: AlertRuleInput = {
   channels: ['email'],
   active: true,
 };
-const blankTopicSet: TopicSetInput = { name: '', categoryKeys: [] };
+const blankTopicSet: TopicSetInput = { name: '', categoryKeys: [], keywordCategoryIds: [] };
 const blankKeywordCategory: KeywordCategoryInput = { name: '', keywords: [] };
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -177,22 +177,32 @@ export function AlertsPage() {
   }
 
   function toggleTopic(topic: AlertRuleInput['topics'][number]) {
-    updateList(
-      'topics',
-      values.topics.includes(topic)
+    setValues({
+      ...values,
+      topics: values.topics.includes(topic)
         ? values.topics.filter((value) => value !== topic)
         : [...values.topics, topic],
-    );
+      topicSetId: null,
+    });
   }
 
   function applyTopicSet(topicSet: TopicSet) {
-    updateList('topics', [...topicSet.categoryKeys]);
+    setValues({
+      ...values,
+      topics: [...topicSet.categoryKeys],
+      keywordCategoryIds: [...topicSet.keywordCategoryIds],
+      topicSetId: topicSet.id,
+    });
     setError(null);
   }
 
   function editTopicSet(topicSet: TopicSet) {
     setEditingTopicSetId(topicSet.id);
-    setTopicSetValues({ name: topicSet.name, categoryKeys: [...topicSet.categoryKeys] });
+    setTopicSetValues({
+      name: topicSet.name,
+      categoryKeys: [...topicSet.categoryKeys],
+      keywordCategoryIds: [...topicSet.keywordCategoryIds],
+    });
     setTopicSetFormOpen(true);
     setTopicSetError(null);
   }
@@ -204,6 +214,18 @@ export function AlertsPage() {
         ? current.categoryKeys.filter((value) => value !== category)
         : [...current.categoryKeys, category],
     }));
+  }
+
+  function toggleTopicSetKeywordCategory(id: string) {
+    setTopicSetValues((current) => {
+      const selected = current.keywordCategoryIds ?? [];
+      return {
+        ...current,
+        keywordCategoryIds: selected.includes(id)
+          ? selected.filter((value) => value !== id)
+          : [...selected, id],
+      };
+    });
   }
 
   async function submitTopicSet(event: FormEvent<HTMLFormElement>) {
@@ -245,10 +267,13 @@ export function AlertsPage() {
 
   function toggleKeywordCategory(id: string) {
     const selected = values.keywordCategoryIds ?? [];
-    updateList(
-      'keywordCategoryIds',
-      selected.includes(id) ? selected.filter((value) => value !== id) : [...selected, id],
-    );
+    setValues({
+      ...values,
+      keywordCategoryIds: selected.includes(id)
+        ? selected.filter((value) => value !== id)
+        : [...selected, id],
+      topicSetId: null,
+    });
   }
 
   function editKeywordCategory(category: KeywordCategory) {
@@ -459,6 +484,22 @@ export function AlertsPage() {
                     Clear topic categories
                   </button>
                 </fieldset>
+                <fieldset className="topic-options">
+                  <legend>Keyword categories</legend>
+                  {keywordCategories.data?.map((category) => (
+                    <label className="check-option" key={category.id}>
+                      <input
+                        type="checkbox"
+                        checked={(topicSetValues.keywordCategoryIds ?? []).includes(category.id)}
+                        onChange={() => toggleTopicSetKeywordCategory(category.id)}
+                      />
+                      {category.name}
+                    </label>
+                  ))}
+                  {keywordCategories.data?.length === 0 ? (
+                    <p className="empty-state">No keyword categories saved yet.</p>
+                  ) : null}
+                </fieldset>
                 <div className="source-form-actions">
                   <button type="submit" disabled={saveTopicSet.isPending}>
                     {saveTopicSet.isPending ? 'Saving…' : 'Save custom topic'}
@@ -476,7 +517,21 @@ export function AlertsPage() {
               {topicSets.data?.map((topicSet) => (
                 <article className="source-card" key={topicSet.id}>
                   <h4>{topicSet.name}</h4>
-                  <p>{topicSet.categoryKeys.join(', ') || 'No categories yet'}</p>
+                  <p>
+                    {topicSet.categoryKeys.join(', ') ||
+                      (topicSet.keywordCategoryIds.length
+                        ? 'No fixed categories'
+                        : 'No categories yet')}
+                    {topicSet.keywordCategoryIds.length
+                      ? ` · Keyword categories: ${topicSet.keywordCategoryIds
+                          .map(
+                            (id) =>
+                              keywordCategories.data?.find((category) => category.id === id)
+                                ?.name ?? 'Unknown category',
+                          )
+                          .join(', ')}`
+                      : ''}
+                  </p>
                   <div className="source-actions">
                     <button
                       type="button"
@@ -674,7 +729,7 @@ export function AlertsPage() {
             <button
               type="button"
               className="button-secondary"
-              onClick={() => updateList('topics', [])}
+              onClick={() => setValues({ ...values, topics: [], topicSetId: null })}
             >
               Clear rule categories
             </button>
@@ -702,7 +757,7 @@ export function AlertsPage() {
             <button
               type="button"
               className="button-secondary"
-              onClick={() => updateList('keywordCategoryIds', [])}
+              onClick={() => setValues({ ...values, keywordCategoryIds: [], topicSetId: null })}
             >
               Clear keyword categories
             </button>

@@ -131,6 +131,7 @@ export const alertRuleInputSchema = z
     daysOfWeek: z.array(z.number().int().min(0).max(6)).max(7),
     timeLocal: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, 'Use 24-hour HH:MM time'),
     timezone: z.string().trim().min(1).max(80),
+    topicSetId: z.string().uuid().nullable().optional(),
     topics: z.array(z.enum(TOPIC_CATEGORIES)).max(TOPIC_CATEGORIES.length),
     keywordCategoryIds: keywordCategoryIdsSchema.optional(),
     channels: z.array(alertChannelSchema).min(1).max(2),
@@ -142,6 +143,7 @@ export const alertRuleInputSchema = z
 export type AlertRuleInput = z.infer<typeof alertRuleInputSchema>;
 
 export const alertRuleSchema = alertRuleInputSchema.safeExtend({
+  topicSetId: z.string().uuid().nullable(),
   keywordCategoryIds: keywordCategoryIdsSchema,
   id: z.string().uuid(),
   createdAt: z.string().datetime(),

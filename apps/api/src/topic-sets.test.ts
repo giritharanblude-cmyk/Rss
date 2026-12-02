@@ -139,7 +139,7 @@ describe('owner-scoped topic presets', () => {
     expect(duplicate.statusCode).toBe(400);
   });
 
-  it('keeps a rule’s category snapshot when its custom topic is deleted', async () => {
+  it('refuses deletion when a same-owner rule uses the topic categories', async () => {
     context = await createTestContext();
     const member = await seedMember(context.users, {
       name: 'Mina',
@@ -147,12 +147,25 @@ describe('owner-scoped topic presets', () => {
       password: 'member-password-1',
     });
     const memberCookie = await login(member.name, 'member-password-1');
+    const category = await context.app.inject({
+      method: 'POST',
+      url: '/api/keyword-categories',
+      headers: { cookie: memberCookie },
+      payload: { name: 'Oncology updates', keywords: ['oncology'] },
+    });
+    expect(category.statusCode).toBe(201);
+    const keywordCategoryId = category.json().category.id as string;
     const topicSet = await context.app.inject({
       method: 'POST',
       url: '/api/topic-sets',
       headers: { cookie: memberCookie },
-      payload: { name: 'Hospital updates', categoryKeys: ['Hospitals and industry'] },
+      payload: {
+        name: 'Hospital updates',
+        categoryKeys: ['Hospitals and industry'],
+        keywordCategoryIds: [keywordCategoryId],
+      },
     });
+    const topicSetId = (topicSet.json() as { topicSet: { id: string } }).topicSet.id;
     const rule = await context.app.inject({
       method: 'POST',
       url: '/api/alert-rules',
@@ -162,7 +175,9 @@ describe('owner-scoped topic presets', () => {
         daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
         timeLocal: '09:00',
         timezone: 'Asia/Kolkata',
+        topicSetId,
         topics: ['Hospitals and industry'],
+        keywordCategoryIds: [keywordCategoryId],
         channels: ['email'],
         active: true,
       },
@@ -170,8 +185,7 @@ describe('owner-scoped topic presets', () => {
     expect(topicSet.statusCode).toBe(201);
     expect(rule.statusCode).toBe(201);
 
-    const topicSetId = (topicSet.json() as { topicSet: { id: string } }).topicSet.id;
-    const deleted = await context.app.inject({
+    const deletion = await context.app.inject({
       method: 'DELETE',
       url: `/api/topic-sets/${topicSetId}`,
       headers: { cookie: memberCookie },
@@ -182,9 +196,100 @@ describe('owner-scoped topic presets', () => {
       headers: { cookie: memberCookie },
     });
 
+    expect(deletion.statusCode).toBe(409);
+    expect(deletion.json().error).toBe('This topic is used by a rule. Change the rule first.');
+    expect(
+      (
+        rules.json() as {
+          rules: { topics: string[]; keywordCategoryIds: string[]; topicSetId: string | null }[];
+        }
+      ).rules[0],
+    ).toMatchObject({
+      topics: ['Hospitals and industry'],
+      keywordCategoryIds: [keywordCategoryId],
+      topicSetId,
+    });
+
+    const ruleId = (rule.json() as { rule: { id: string } }).rule.id;
+    const scheduleUpdate = await context.app.inject({
+      method: 'PATCH',
+      url: `/api/alert-rules/${ruleId}`,
+      headers: { cookie: memberCookie },
+      payload: {
+        kind: 'digest',
+        daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        timeLocal: '10:00',
+        timezone: 'Asia/Kolkata',
+        topics: ['Hospitals and industry'],
+        keywordCategoryIds: [keywordCategoryId],
+        channels: ['email'],
+        active: true,
+      },
+    });
+    expect(scheduleUpdate.statusCode).toBe(200);
+    expect(scheduleUpdate.json().rule.topicSetId).toBe(topicSetId);
+
+    const clearTopicReference = await context.app.inject({
+      method: 'PATCH',
+      url: `/api/alert-rules/${ruleId}`,
+      headers: { cookie: memberCookie },
+      payload: {
+        kind: 'digest',
+        daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        timeLocal: '10:00',
+        timezone: 'Asia/Kolkata',
+        topicSetId: null,
+        topics: ['Hospitals and industry'],
+        keywordCategoryIds: [keywordCategoryId],
+        channels: ['email'],
+        active: true,
+      },
+    });
+    expect(clearTopicReference.statusCode).toBe(200);
+    expect(clearTopicReference.json().rule.topicSetId).toBeNull();
+
+    const deleted = await context.app.inject({
+      method: 'DELETE',
+      url: `/api/topic-sets/${topicSetId}`,
+      headers: { cookie: memberCookie },
+    });
     expect(deleted.statusCode).toBe(204);
-    expect((rules.json() as { rules: { topics: string[] }[] }).rules[0]?.topics).toEqual([
-      'Hospitals and industry',
-    ]);
+  });
+
+  it('rejects applying another owner’s topic to an alert rule', async () => {
+    context = await createTestContext();
+    const member = await seedMember(context.users, {
+      name: 'Mina',
+      email: 'mina@example.test',
+      password: 'member-password-1',
+    });
+    const memberCookie = await login(member.name, 'member-password-1');
+    const memberTopic = await context.app.inject({
+      method: 'POST',
+      url: '/api/topic-sets',
+      headers: { cookie: memberCookie },
+      payload: { name: 'Mina topic', categoryKeys: ['Hospitals and industry'] },
+    });
+    const topicSetId = memberTopic.json().topicSet.id as string;
+    const masterCookie = await login('Admin', 'master-password-1');
+
+    const rule = await context.app.inject({
+      method: 'POST',
+      url: '/api/alert-rules',
+      headers: { cookie: masterCookie },
+      payload: {
+        kind: 'digest',
+        daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        timeLocal: '09:00',
+        timezone: 'Asia/Kolkata',
+        topicSetId,
+        topics: ['Hospitals and industry'],
+        channels: ['email'],
+        active: true,
+      },
+    });
+
+    expect(rule.statusCode).toBe(400);
+    expect(rule.json().error).toBe('Choose a topic that belongs to your account.');
   });
 });
