@@ -353,6 +353,7 @@ describe('recipient management and public preferences', () => {
     });
     const memberDelivery = await context.deliveries.enqueue(
       {
+        ownerUserId: member.id,
         recipientId: memberRecipient.id,
         channel: 'email',
         kind: 'manual',
@@ -363,6 +364,7 @@ describe('recipient management and public preferences', () => {
     );
     const masterDelivery = await context.deliveries.enqueue(
       {
+        ownerUserId: masterRecipient.ownerUserId,
         recipientId: masterRecipient.id,
         channel: 'email',
         kind: 'manual',

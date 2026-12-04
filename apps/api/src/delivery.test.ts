@@ -190,6 +190,28 @@ describe('delivery pipeline', () => {
     ]);
   });
 
+  it('rejects enqueue when the owner does not own the recipient', async () => {
+    const { recipient, item } = await setupEmailDelivery();
+
+    await expect(
+      context.deliveries.enqueue(
+        {
+          ownerUserId: 'different-owner',
+          recipientId: recipient.id,
+          channel: 'email',
+          kind: 'manual',
+          subjectOrRef: 'wrong-owner',
+          newsItemIds: [item.id],
+        },
+        context.clock.now(),
+      ),
+    ).rejects.toThrow('Delivery owner does not match recipient owner');
+    expect(await context.deliveries.list({ page: 1, pageSize: 10 })).toMatchObject({
+      items: [],
+      total: 0,
+    });
+  });
+
   it('does not queue non-matching or unconsented recipients', async () => {
     const { recipient, item } = await setupEmailDelivery();
     await context.recipients.setConsent(
@@ -524,6 +546,7 @@ describe('delivery pipeline', () => {
     const { recipient, item } = await setupEmailDelivery();
     await context.deliveries.enqueue(
       {
+        ownerUserId: recipient.ownerUserId,
         recipientId: recipient.id,
         channel: 'email',
         kind: 'manual',
@@ -568,6 +591,7 @@ describe('delivery pipeline', () => {
     const sentBeforeQueue = context.email.sent.length;
     await context.deliveries.enqueue(
       {
+        ownerUserId: recipient.ownerUserId,
         recipientId: recipient.id,
         channel: 'email',
         kind: 'manual',
@@ -590,6 +614,41 @@ describe('delivery pipeline', () => {
     expect(result.items[0]).toMatchObject({
       status: 'failed',
       lastError: 'Consent is no longer active; message not sent.',
+    });
+  });
+
+  it('refuses to send when the delivery owner differs from the recipient owner', async () => {
+    const { recipient, item } = await setupEmailDelivery();
+    await context.deliveries.enqueue(
+      {
+        ownerUserId: recipient.ownerUserId,
+        recipientId: recipient.id,
+        channel: 'email',
+        kind: 'manual',
+        subjectOrRef: 'mismatched-owner-send',
+        newsItemIds: [item.id],
+      },
+      context.clock.now(),
+    );
+    const getContext = context.deliveries.getContext.bind(context.deliveries);
+    vi.spyOn(context.deliveries, 'getContext').mockImplementation(async (id) => {
+      const deliveryContext = await getContext(id);
+      return deliveryContext
+        ? {
+            ...deliveryContext,
+            delivery: { ...deliveryContext.delivery, ownerUserId: 'different-owner' },
+          }
+        : null;
+    });
+    const sentBeforeQueue = context.email.sent.length;
+
+    await context.deliveryService.runPending();
+
+    const result = await context.deliveries.list({ page: 1, pageSize: 10 });
+    expect(context.email.sent).toHaveLength(sentBeforeQueue);
+    expect(result.items[0]).toMatchObject({
+      status: 'failed',
+      lastError: 'Delivery owner does not match recipient owner; message not sent.',
     });
   });
 
@@ -1075,6 +1134,7 @@ describe('delivery pipeline', () => {
     });
     await context.deliveries.enqueue(
       {
+        ownerUserId: recipient.ownerUserId,
         recipientId: recipient.id,
         channel: 'email',
         kind: 'manual',
@@ -1222,7 +1282,7 @@ describe('delivery pipeline', () => {
     );
     const memberRecipient = await context.recipients.createRecipient(
       {
-        name: 'Member delivery row',
+        name: masterRecipient.name,
         whatsappE164: null,
         email: 'member-recipient@example.test',
         topics: [],
@@ -1234,6 +1294,7 @@ describe('delivery pipeline', () => {
     const masterName = masterRecipient.name;
     await context.deliveries.enqueue(
       {
+        ownerUserId: masterRecipient.ownerUserId,
         recipientId: masterRecipient.id,
         channel: 'email',
         kind: 'manual',
@@ -1244,8 +1305,9 @@ describe('delivery pipeline', () => {
     );
     await context.deliveries.enqueue(
       {
+        ownerUserId: memberRecipient.ownerUserId,
         recipientId: memberRecipient.id,
-        channel: 'email',
+        channel: 'whatsapp',
         kind: 'manual',
         subjectOrRef: 'member-delivery-log-test',
         newsItemIds: [],
@@ -1254,8 +1316,20 @@ describe('delivery pipeline', () => {
     );
 
     for (const view of [
-      { cookie: masterCookie, own: masterName, other: memberRecipient.name },
-      { cookie: memberCookie, own: memberRecipient.name, other: masterName },
+      {
+        cookie: masterCookie,
+        ownRecipientId: masterRecipient.id,
+        otherRecipientId: memberRecipient.id,
+        ownChannel: 'email',
+        otherChannel: 'whatsapp',
+      },
+      {
+        cookie: memberCookie,
+        ownRecipientId: memberRecipient.id,
+        otherRecipientId: masterRecipient.id,
+        ownChannel: 'whatsapp',
+        otherChannel: 'email',
+      },
     ]) {
       const listed = await context.app.inject({
         method: 'GET',
@@ -1274,13 +1348,16 @@ describe('delivery pipeline', () => {
       });
 
       expect(listed.statusCode).toBe(200);
-      expect(
-        listed.json().items.map((item: { recipientName: string }) => item.recipientName),
-      ).toEqual([view.own]);
-      expect(csv.body).toContain(view.own);
-      expect(csv.body).not.toContain(view.other);
-      expect(workbookText(xlsx.rawPayload)).toContain(view.own);
-      expect(workbookText(xlsx.rawPayload)).not.toContain(view.other);
+      expect(listed.json().items.map((item: { recipientId: string }) => item.recipientId)).toEqual([
+        view.ownRecipientId,
+      ]);
+      expect(listed.json().items[0]?.recipientId).not.toBe(view.otherRecipientId);
+      expect(csv.body).toContain(masterName);
+      expect(csv.body).toContain(`"${view.ownChannel}"`);
+      expect(csv.body).not.toContain(`"${view.otherChannel}"`);
+      expect(workbookText(xlsx.rawPayload)).toContain(masterName);
+      expect(workbookText(xlsx.rawPayload)).toContain(view.ownChannel);
+      expect(workbookText(xlsx.rawPayload)).not.toContain(view.otherChannel);
     }
   });
 
@@ -1330,6 +1407,7 @@ describe('delivery pipeline', () => {
     const { cookie, recipient, item } = await setupEmailDelivery();
     await context.deliveries.enqueue(
       {
+        ownerUserId: recipient.ownerUserId,
         recipientId: recipient.id,
         channel: 'email',
         kind: 'manual',

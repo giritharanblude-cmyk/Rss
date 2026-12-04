@@ -65,6 +65,7 @@ export class DeliveryService {
           if (queued >= 50) break recipients;
           const result = await this.deliveries.enqueueIfNew(
             {
+              ownerUserId,
               recipientId: recipient.id,
               channel,
               kind: 'instant',
@@ -105,6 +106,7 @@ export class DeliveryService {
     );
     const result = await this.deliveries.enqueueIfNew(
       {
+        ownerUserId: user.id,
         recipientId: recipient.id,
         channel,
         kind: 'manual',
@@ -132,6 +134,7 @@ export class DeliveryService {
       for (const channel of group.channels) {
         const result = await this.deliveries.enqueueIfNew(
           {
+            ownerUserId,
             recipientId: group.recipientId,
             channel,
             kind,
@@ -167,6 +170,7 @@ export class DeliveryService {
         for (const channel of group.channels) {
           await this.deliveries.enqueue(
             {
+              ownerUserId: rule.ownerUserId,
               recipientId: group.recipientId,
               channel,
               kind: 'instant',
@@ -212,6 +216,7 @@ export class DeliveryService {
     if (!updated) return;
     await this.deliveries.enqueue(
       {
+        ownerUserId: recipient.ownerUserId,
         recipientId: recipient.id,
         channel: 'whatsapp',
         kind: 'unsubscribe_confirmation',
@@ -259,6 +264,14 @@ export class DeliveryService {
     const context = await this.deliveries.getContext(deliveryId);
     if (!context) {
       await this.deliveries.fail(jobId, deliveryId, 'Delivery details are unavailable.');
+      return;
+    }
+    if (context.delivery.ownerUserId !== context.recipient.ownerUserId) {
+      await this.deliveries.fail(
+        jobId,
+        deliveryId,
+        'Delivery owner does not match recipient owner; message not sent.',
+      );
       return;
     }
     if (

@@ -5,6 +5,7 @@ export type DeliveryKind = 'digest' | 'instant' | 'manual' | 'unsubscribe_confir
 export type DeliveryState = 'pending' | 'delivered' | 'retrying' | 'failed';
 
 export type DeliveryInput = {
+  ownerUserId: string;
   recipientId: string;
   channel: DeliveryChannel;
   kind: DeliveryKind;
@@ -14,7 +15,6 @@ export type DeliveryInput = {
 
 export type DeliveryRecord = DeliveryInput & {
   id: string;
-  ownerUserId: string;
   status: DeliveryState;
   attempts: number;
   lastError: string | null;
@@ -43,6 +43,7 @@ export type DeliveryContext = {
   delivery: DeliveryRecord;
   recipient: {
     id: string;
+    ownerUserId: string;
     name: string;
     email: string | null;
     whatsappE164: string | null;

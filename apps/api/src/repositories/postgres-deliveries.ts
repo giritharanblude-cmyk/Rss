@@ -80,6 +80,9 @@ export class PostgresDeliveryRepository implements DeliveryRepository {
         .limit(1);
       const owner = ownerRows[0];
       if (!owner) throw new Error('Recipient does not exist');
+      if (input.ownerUserId !== owner.ownerUserId) {
+        throw new Error('Delivery owner does not match recipient owner');
+      }
       const existing = await tx
         .select()
         .from(deliveries)
@@ -93,6 +96,9 @@ export class PostgresDeliveryRepository implements DeliveryRepository {
         )
         .limit(1);
       if (existing[0]) {
+        if (existing[0].ownerUserId !== input.ownerUserId) {
+          throw new Error('Delivery owner does not match recipient owner');
+        }
         const recipientsRows = await tx
           .select({
             name: recipients.name,
@@ -121,7 +127,7 @@ export class PostgresDeliveryRepository implements DeliveryRepository {
         .insert(deliveries)
         .values({
           recipientId: input.recipientId,
-          ownerUserId: owner.ownerUserId,
+          ownerUserId: input.ownerUserId,
           channel: input.channel,
           kind: input.kind,
           subjectOrRef: input.subjectOrRef,
@@ -154,6 +160,9 @@ export class PostgresDeliveryRepository implements DeliveryRepository {
           )
           .limit(1);
         if (raced[0]) {
+          if (raced[0].ownerUserId !== input.ownerUserId) {
+            throw new Error('Delivery owner does not match recipient owner');
+          }
           const recipientRows = await tx
             .select({
               name: recipients.name,
@@ -280,6 +289,7 @@ export class PostgresDeliveryRepository implements DeliveryRepository {
       ),
       recipient: {
         id: row.recipient.id,
+        ownerUserId: row.recipient.ownerUserId,
         name: row.recipient.name,
         email: row.recipient.email
           ? decryptRecipientContact(row.recipient.email, this.encryptionKey)
