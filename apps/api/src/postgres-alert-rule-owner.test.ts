@@ -64,6 +64,7 @@ describe('Postgres alert-rule ownership', () => {
       topics: [],
       channels: ['email'],
       active: true,
+      sendNoNews: true,
     };
 
     const updated = await repository.updateAlertRule(ruleId, input, ownerUserId);

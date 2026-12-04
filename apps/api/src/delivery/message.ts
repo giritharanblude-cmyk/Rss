@@ -78,3 +78,17 @@ export function buildEmailDigest(content: DigestContent, to: string): EmailMessa
     html: `<main><p>Hello ${escapeHtml(content.recipientName)},</p>${htmlGroups}${linksHtml}</main>`,
   };
 }
+
+export function buildNoNewsText(date: string, topic: string): string {
+  return `There is no news on ${date} on ${topic}, Have a nice day`;
+}
+
+export function buildNoNewsEmail(date: string, topic: string, to: string): EmailMessage {
+  const text = buildNoNewsText(date, topic);
+  return {
+    to,
+    subject: `Healthcare News – ${date}`,
+    text,
+    html: `<p>${escapeHtml(text)}</p>`,
+  };
+}

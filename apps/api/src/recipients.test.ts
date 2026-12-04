@@ -22,6 +22,7 @@ const digestRule: AlertRuleInput = {
   topics: ['Outbreaks and public health'],
   channels: ['email'],
   active: true,
+  sendNoNews: true,
 };
 
 async function masterCookie() {
@@ -654,9 +655,10 @@ describe('alerts and schedule', () => {
     expect(disabled.json()).toMatchObject({ recipientCount: 0, itemCount: 0, groups: [] });
   });
 
-  it('validates timezone and supports saving an active instant alert', async () => {
+  it('defaults no-news notices on and supports saving an active instant alert', async () => {
     context = await createTestContext();
     const cookie = await masterCookie();
+    const { sendNoNews: _sendNoNews, ...legacyRuleInput } = digestRule;
     const invalid = await context.app.inject({
       method: 'POST',
       url: '/api/alert-rules',
@@ -667,12 +669,21 @@ describe('alerts and schedule', () => {
       method: 'POST',
       url: '/api/alert-rules',
       headers: { cookie },
-      payload: { ...digestRule, kind: 'instant', timeLocal: '00:00' },
+      payload: { ...legacyRuleInput, kind: 'instant', timeLocal: '00:00' },
+    });
+    const defaultedDigest = await context.app.inject({
+      method: 'POST',
+      url: '/api/alert-rules',
+      headers: { cookie },
+      payload: legacyRuleInput,
     });
     expect(invalid.statusCode).toBe(400);
     expect(created.statusCode).toBe(201);
     expect(created.json()).toMatchObject({
-      rule: { kind: 'instant', timeLocal: '00:00', active: true },
+      rule: { kind: 'instant', timeLocal: '00:00', active: true, sendNoNews: true },
+    });
+    expect(defaultedDigest.json()).toMatchObject({
+      rule: { kind: 'digest', sendNoNews: true },
     });
   });
 

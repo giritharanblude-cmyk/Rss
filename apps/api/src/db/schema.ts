@@ -234,6 +234,7 @@ export const alertRules = pgTable(
     topics: text('topics').array().notNull().default([]),
     channels: recipientChannel('channels').array().notNull().default([]),
     active: boolean('active').notNull().default(true),
+    sendNoNews: boolean('send_no_news').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [

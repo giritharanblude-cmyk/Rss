@@ -32,6 +32,7 @@ const ruleInput: AlertRuleInput = {
   topics: [],
   channels: ['email'],
   active: true,
+  sendNoNews: true,
 };
 
 describe('list endpoint pagination', () => {

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { inflateRawSync } from 'node:zlib';
+import type { AlertRuleInput } from '@healthcare/shared';
 import { AlertPreviewService } from './alerts/preview';
 import { buildEmailDigest, buildWhatsAppDigest } from './delivery/message';
 import { DeliveryService, mostRecentDigestOccurrence } from './delivery/service';
@@ -147,19 +148,58 @@ function createDigestDeliveryService(
   );
 }
 
-async function createDailyDigestRule(ownerUserId: string, active = true) {
+async function createDailyDigestRule(
+  ownerUserId: string,
+  active = true,
+  sendNoNews = true,
+  options: {
+    channels?: ('email' | 'whatsapp')[];
+    topics?: AlertRuleInput['topics'];
+    keywordCategoryIds?: string[];
+    timezone?: string;
+  } = {},
+) {
   return context.recipients.createAlertRule(
     {
       kind: 'digest',
       daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
       timeLocal: '00:00',
-      timezone: 'UTC',
-      topics: [],
-      channels: ['email'],
+      timezone: options.timezone ?? 'UTC',
+      topics: options.topics ?? [],
+      keywordCategoryIds: options.keywordCategoryIds ?? [],
+      channels: options.channels ?? ['email'],
       active,
+      sendNoNews,
     },
     ownerUserId,
   );
+}
+
+async function createConsentingRecipient(
+  ownerUserId: string,
+  name: string,
+  suffix: string,
+  channel: 'email' | 'whatsapp' | 'both',
+) {
+  const recipient = await context.recipients.createRecipient(
+    {
+      name,
+      email: `no-news-${suffix}@example.test`,
+      whatsappE164: `+155500000${suffix.padStart(2, '0')}`,
+      topics: [],
+      channel,
+    },
+    suffix.repeat(64),
+    ownerUserId,
+  );
+  await context.recipients.setConsent(
+    recipient.id,
+    'granted',
+    context.clock.now(),
+    'Agreed',
+    ownerUserId,
+  );
+  return recipient;
 }
 
 function nextUtcMidnightAfter(date: Date): Date {
@@ -686,6 +726,7 @@ describe('delivery pipeline', () => {
         topics: ['Outbreaks and public health'],
         channels: ['email'],
         active: true,
+        sendNoNews: true,
       },
       context.master.id,
     );
@@ -751,6 +792,7 @@ describe('delivery pipeline', () => {
         keywordCategoryIds: [category.id],
         channels: ['email'],
         active: true,
+        sendNoNews: true,
       },
       member.id,
     );
@@ -901,7 +943,8 @@ describe('delivery pipeline', () => {
   it('logs when a missed digest has no items', async () => {
     const log = vi.spyOn(console, 'info').mockImplementation(() => {});
     context = await createTestContext();
-    const rule = await createDailyDigestRule(context.master.id);
+    await createConsentingRecipient(context.master.id, 'Master recipient', '1', 'email');
+    const rule = await createDailyDigestRule(context.master.id, true, false);
     const baseTime = new Date(Math.max(context.clock.now().getTime(), rule.createdAt.getTime()));
     const occurrence = nextUtcMidnightAfter(baseTime);
     advanceClockTo(new Date(occurrence.getTime() + 60_000));
@@ -910,6 +953,96 @@ describe('delivery pipeline', () => {
     expect(log).toHaveBeenCalledWith(
       `digest catch-up: skipped, no items, ruleId=${rule.id}, occurrence=${occurrence.toISOString().slice(0, 10)}, itemCount=0`,
     );
+    expect((await context.deliveries.list({ page: 1, pageSize: 10 })).items).toHaveLength(0);
+  });
+
+  it('queues idempotent no-news notices for each owner recipient and channel, then sends after restart', async () => {
+    context = await createTestContext();
+    context.whatsapp.connected = true;
+    const member = await seedMember(context.users, {
+      name: 'Mina',
+      email: 'mina@example.test',
+      password: 'member-password-1',
+    });
+    const keywordCategory = await context.recipients.createKeywordCategory(
+      { name: 'Cardiology', keywords: ['cardiology'] },
+      context.master.id,
+    );
+    const masterBoth = await createConsentingRecipient(context.master.id, 'Master both', '1', 'both');
+    const masterEmail = await createConsentingRecipient(context.master.id, 'Master email', '2', 'email');
+    const memberBoth = await createConsentingRecipient(member.id, 'Member both', '3', 'both');
+    const masterRule = await createDailyDigestRule(context.master.id, true, true, {
+      channels: ['email', 'whatsapp'],
+      topics: ['Drugs and approvals'],
+      keywordCategoryIds: [keywordCategory.id],
+      timezone: 'America/Los_Angeles',
+    });
+    const memberRule = await createDailyDigestRule(member.id, true, true, {
+      channels: ['email', 'whatsapp'],
+    });
+    const baseTime = new Date(
+      Math.max(
+        context.clock.now().getTime(),
+        masterRule.createdAt.getTime(),
+        memberRule.createdAt.getTime(),
+      ),
+    );
+    const occurrence = nextUtcMidnightAfter(baseTime);
+    advanceClockTo(new Date(occurrence.getTime() + 60_000));
+    const masterDateKey = mostRecentDigestOccurrence(masterRule, context.clock.now())?.dateKey;
+    const memberDateKey = mostRecentDigestOccurrence(memberRule, context.clock.now())?.dateKey;
+    if (!masterDateKey || !memberDateKey) throw new Error('Expected digest occurrences.');
+    expect(masterDateKey).not.toBe(memberDateKey);
+
+    expect(await context.deliveryService.scheduleDigests()).toBe(5);
+    expect(await context.deliveryService.scheduleDigests()).toBe(5);
+    const queued = (await context.deliveries.list({ page: 1, pageSize: 20 })).items;
+    expect(queued).toHaveLength(5);
+    expect(queued.every((delivery) => delivery.subjectOrRef?.endsWith(':no-news'))).toBe(true);
+    const masterDeliveries = queued.filter((delivery) => delivery.ownerUserId === context.master.id);
+    const memberDeliveries = queued.filter((delivery) => delivery.ownerUserId === member.id);
+    expect(masterDeliveries).toHaveLength(3);
+    expect(memberDeliveries).toHaveLength(2);
+    expect(masterDeliveries.map((delivery) => delivery.recipientId).sort()).toEqual(
+      [masterBoth.id, masterBoth.id, masterEmail.id].sort(),
+    );
+    expect(memberDeliveries.map((delivery) => delivery.recipientId)).toEqual([
+      memberBoth.id,
+      memberBoth.id,
+    ]);
+
+    const restartedWorker = createDigestDeliveryService(context.clock.now);
+    await restartedWorker.runPending();
+    expect(context.email.sent.map((message) => message.to).sort()).toEqual(
+      [
+        masterBoth.email!,
+        masterEmail.email!,
+        memberBoth.email!,
+      ].sort(),
+    );
+    expect(context.whatsapp.sent.map((message) => message.number).sort()).toEqual(
+      [masterBoth.whatsappE164!, memberBoth.whatsappE164!].sort(),
+    );
+    expect(context.email.sent.map((message) => message.text)).toEqual(
+      expect.arrayContaining([
+        `There is no news on ${masterDateKey} on Drugs and approvals, Cardiology, Have a nice day`,
+        `There is no news on ${memberDateKey} on All categories, Have a nice day`,
+      ]),
+    );
+    expect(context.whatsapp.sent.map((message) => message.text)).toEqual(
+      expect.arrayContaining([
+        `There is no news on ${masterDateKey} on Drugs and approvals, Cardiology, Have a nice day`,
+        `There is no news on ${memberDateKey} on All categories, Have a nice day`,
+      ]),
+    );
+    await restartedWorker.runPending();
+    expect(context.email.sent).toHaveLength(3);
+    expect(context.whatsapp.sent).toHaveLength(2);
+    expect(
+      (await context.deliveries.list({ page: 1, pageSize: 20 })).items.every(
+        (delivery) => delivery.status === 'delivered',
+      ),
+    ).toBe(true);
   });
 
   it('catches up only the most recent occurrence after a long outage', async () => {
@@ -1013,6 +1146,7 @@ describe('delivery pipeline', () => {
         topics: [],
         channels: ['email'],
         active: true,
+        sendNoNews: true,
       },
       context.master.id,
     );

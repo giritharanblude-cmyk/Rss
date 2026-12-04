@@ -325,6 +325,7 @@ export class MemoryRecipientRepository
     this.assertOwnedTopicSetId(topicSetId, ownerUserId);
     const record: AlertRuleRecord = {
       ...input,
+      sendNoNews: input.sendNoNews ?? true,
       keywordCategoryIds: [...keywordCategoryIds],
       topicSetId,
       id: randomUUID(),
@@ -348,6 +349,7 @@ export class MemoryRecipientRepository
     this.assertOwnedTopicSetId(topicSetId, current.ownerUserId);
     const updated = {
       ...input,
+      sendNoNews: input.sendNoNews ?? true,
       keywordCategoryIds: [...keywordCategoryIds],
       topicSetId,
       id,
