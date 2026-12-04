@@ -34,6 +34,11 @@ export class MemoryDeliveryRepository implements DeliveryRepository {
   }
 
   async enqueueIfNew(input: DeliveryInput, now: Date): Promise<DeliveryEnqueueResult> {
+    const recipient = await this.recipients.findRecipient(input.recipientId);
+    if (!recipient) throw new Error('Recipient does not exist');
+    if (input.ownerUserId !== recipient.ownerUserId) {
+      throw new Error('Delivery owner does not match recipient owner');
+    }
     const duplicate = [...this.records.values()].find(
       (record) =>
         record.recipientId === input.recipientId &&
@@ -41,13 +46,15 @@ export class MemoryDeliveryRepository implements DeliveryRepository {
         record.kind === input.kind &&
         record.subjectOrRef === input.subjectOrRef,
     );
-    if (duplicate) return { record: cloneDelivery(duplicate), created: false };
-    const recipient = await this.recipients.findRecipient(input.recipientId);
-    if (!recipient) throw new Error('Recipient does not exist');
+    if (duplicate) {
+      if (duplicate.ownerUserId !== input.ownerUserId) {
+        throw new Error('Delivery owner does not match recipient owner');
+      }
+      return { record: cloneDelivery(duplicate), created: false };
+    }
     const record: DeliveryRecord = {
       ...input,
       id: randomUUID(),
-      ownerUserId: recipient.ownerUserId,
       status: 'pending',
       attempts: 0,
       lastError: null,
@@ -107,6 +114,7 @@ export class MemoryDeliveryRepository implements DeliveryRepository {
       delivery: cloneDelivery(delivery),
       recipient: {
         id: recipient.id,
+        ownerUserId: recipient.ownerUserId,
         name: recipient.name,
         email: recipient.email,
         whatsappE164: recipient.whatsappE164,
