@@ -1,0 +1,1 @@
+ALTER TABLE "alert_rules" ADD COLUMN "send_no_news" boolean DEFAULT true NOT NULL;

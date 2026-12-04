@@ -541,6 +541,11 @@ describe('Phase 4 pages', () => {
     expect(await screen.findByRole('heading', { name: 'Alerts & Schedule' })).toBeInTheDocument();
     const ruleForm = screen.getByRole('heading', { name: 'New alert rule' }).closest('form');
     if (!ruleForm) throw new Error('Alert rule form was not rendered.');
+    expect(
+      within(ruleForm).getByRole('checkbox', {
+        name: 'Send a message when there is no news',
+      }),
+    ).toBeChecked();
     fireEvent.click(within(ruleForm).getByLabelText('Hospitals and industry'));
     fireEvent.click(within(ruleForm).getByLabelText('Oncology updates'));
     fireEvent.click(screen.getByRole('button', { name: 'Save rule' }));
@@ -549,6 +554,7 @@ describe('Phase 4 pages', () => {
       expect(savedRule).toMatchObject({
         topics: ['Hospitals and industry'],
         keywordCategoryIds: [keywordCategoryId],
+        sendNoNews: true,
       });
     });
     expect(

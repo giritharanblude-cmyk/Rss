@@ -120,6 +120,7 @@ function toAlertRule(row: AlertRuleRow, keywordCategoryIds: string[] = []): Aler
       (channel): channel is 'email' | 'whatsapp' => channel === 'email' || channel === 'whatsapp',
     ),
     active: row.active,
+    sendNoNews: row.sendNoNews,
     createdAt: normalizeTimestamp(row.createdAt, 'Alert rule createdAt'),
   };
 }
@@ -669,6 +670,7 @@ export class PostgresRecipientRepository
           topics: [...input.topics],
           channels: [...input.channels],
           active: input.active,
+          sendNoNews: input.sendNoNews,
         })
         .returning();
       const row = rows[0];
@@ -743,6 +745,7 @@ export class PostgresRecipientRepository
           topics: [...input.topics],
           channels: [...input.channels],
           active: input.active,
+          sendNoNews: input.sendNoNews,
         })
         .where(
           and(

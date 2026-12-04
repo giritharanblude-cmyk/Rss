@@ -1,6 +1,6 @@
 {
-  "id": "2d78bfac-00fb-40f0-a638-49056cec7641",
-  "prevId": "3b869a19-db20-4ae8-adaf-116f12603f7c",
+  "id": "0137e6c6-de6a-4fa0-800b-cc058d2db91d",
+  "prevId": "2d78bfac-00fb-40f0-a638-49056cec7641",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -162,6 +162,13 @@
         },
         "active": {
           "name": "active",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "send_no_news": {
+          "name": "send_no_news",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,

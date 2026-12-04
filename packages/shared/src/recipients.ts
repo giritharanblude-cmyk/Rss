@@ -148,6 +148,7 @@ export const alertRuleInputSchema = z
     keywordCategoryIds: keywordCategoryIdsSchema.optional(),
     channels: z.array(alertChannelSchema).min(1).max(2),
     active: z.boolean(),
+    sendNoNews: z.boolean().default(true),
   })
   .refine((value) => new Set(value.daysOfWeek).size === value.daysOfWeek.length, {
     message: 'Choose each weekday only once.',

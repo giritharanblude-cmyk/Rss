@@ -15,6 +15,7 @@ const defaultDigestRule: AlertRuleInput = {
   topics: [],
   channels: ['email'],
   active: true,
+  sendNoNews: true,
 };
 
 function recipientChannels(channel: 'whatsapp' | 'email' | 'both'): ('whatsapp' | 'email')[] {

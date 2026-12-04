@@ -32,6 +32,7 @@ const defaultRule: AlertRuleInput = {
   topics: [],
   channels: ['email'],
   active: true,
+  sendNoNews: true,
 };
 const blankKeywordCategory: KeywordCategoryInput = { name: '', keywords: [] };
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -539,6 +540,16 @@ export function AlertsPage() {
             />
             Rule enabled
           </label>
+          {values.kind === 'digest' ? (
+            <label className="check-option">
+              <input
+                type="checkbox"
+                checked={values.sendNoNews}
+                onChange={(event) => updateList('sendNoNews', event.target.checked)}
+              />
+              Send a message when there is no news
+            </label>
+          ) : null}
           <label htmlFor="alert-item-limit">Maximum items per recipient</label>
           <input
             id="alert-item-limit"

@@ -1,10 +1,19 @@
 import { randomBytes } from 'node:crypto';
 import type { AlertPreviewService } from '../alerts/preview';
 import type { EmailSender } from '../email/types';
-import type { RecipientRepository, AlertRuleRepository } from '../repositories/recipients';
+import type {
+  AlertRuleRecord,
+  AlertRuleRepository,
+  RecipientRepository,
+} from '../repositories/recipients';
 import type { UserRecord } from '../repositories/types';
 import type { DeliveryNewsItem, DeliveryRepository, DeliveryRecord } from './types';
-import { buildEmailDigest, buildWhatsAppDigest } from './message';
+import {
+  buildEmailDigest,
+  buildNoNewsEmail,
+  buildNoNewsText,
+  buildWhatsAppDigest,
+} from './message';
 import type { WhatsAppAdapter } from './whatsapp';
 
 const maxAttempts = 3;
@@ -242,17 +251,62 @@ export class DeliveryService {
         rule.ownerUserId,
       );
       queued += result.queued;
-      const outcome =
-        result.itemCount === 0
-          ? 'skipped, no items'
-          : result.created === 0
+      let outcome: string;
+      if (result.itemCount === 0 && rule.sendNoNews) {
+        const notices = await this.enqueueNoNewsNotice(rule, occurrence.dateKey);
+        queued += notices.queued;
+        outcome = notices.created
+          ? 'sent'
+          : notices.queued
             ? 'skipped, already sent'
-            : 'sent';
+            : 'skipped, no recipients';
+      } else {
+        outcome =
+          result.itemCount === 0
+            ? 'skipped, no items'
+            : result.created === 0
+              ? 'skipped, already sent'
+              : 'sent';
+      }
       this.logDigestCatchup(
         `digest catch-up: ${outcome}, ruleId=${rule.id}, occurrence=${occurrence.dateKey}, itemCount=${result.itemCount}`,
       );
     }
     return queued;
+  }
+
+  private async enqueueNoNewsNotice(
+    rule: AlertRuleRecord,
+    dateKey: string,
+  ): Promise<{ queued: number; created: number }> {
+    const recipients = await this.recipients.listRecipients(undefined, rule.ownerUserId);
+    let queued = 0;
+    let created = 0;
+    for (const recipient of recipients) {
+      if (recipient.consentStatus !== 'granted') continue;
+      const channels =
+        recipient.channel === 'both'
+          ? (['email', 'whatsapp'] as const)
+          : ([recipient.channel] as const);
+      for (const channel of channels) {
+        if (!rule.channels.includes(channel)) continue;
+        if (channel === 'email' ? !recipient.email : !recipient.whatsappE164) continue;
+        const result = await this.deliveries.enqueueIfNew(
+          {
+            ownerUserId: rule.ownerUserId,
+            recipientId: recipient.id,
+            channel,
+            kind: 'digest',
+            subjectOrRef: `digest:${rule.id}:${dateKey}:${recipient.id}:${channel}:no-news`,
+            newsItemIds: [],
+          },
+          normalizeTimestamp(this.options.now(), 'Delivery queue timestamp'),
+        );
+        queued += 1;
+        if (result.created) created += 1;
+      }
+    }
+    return { queued, created };
   }
 
   private logDigestCatchup(message: string): void {
@@ -302,7 +356,35 @@ export class DeliveryService {
       now: this.options.now(),
     };
     try {
-      if (context.delivery.kind === 'unsubscribe_confirmation') {
+      const noNewsRef =
+        context.delivery.kind === 'digest'
+          ? parseNoNewsReference(
+              context.delivery.subjectOrRef,
+              context.delivery.recipientId,
+              context.delivery.channel,
+            )
+          : null;
+      if (context.delivery.subjectOrRef?.endsWith(':no-news') && !noNewsRef) {
+        throw new Error('No-news delivery reference is invalid.');
+      }
+      if (noNewsRef) {
+        const rule = (await this.rules.listAlertRules(context.delivery.ownerUserId)).find(
+          (entry) => entry.id === noNewsRef.ruleId,
+        );
+        if (!rule) throw new Error('No-news digest rule is unavailable.');
+        const categories = await this.recipients.listKeywordCategories(
+          rule.ownerUserId,
+          rule.keywordCategoryIds,
+        );
+        const topics = [...rule.topics, ...categories.map((category) => category.name)];
+        const topic = topics.length ? topics.join(', ') : 'All categories';
+        if (context.delivery.channel === 'whatsapp') {
+          await this.throttleWhatsApp();
+          await this.whatsapp.sendText(to, buildNoNewsText(noNewsRef.dateKey, topic));
+        } else {
+          await this.email.send(buildNoNewsEmail(noNewsRef.dateKey, topic, to));
+        }
+      } else if (context.delivery.kind === 'unsubscribe_confirmation') {
         await this.throttleWhatsApp();
         await this.whatsapp.sendText(
           to,
@@ -343,6 +425,26 @@ export class DeliveryService {
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
     this.lastWhatsAppSendAt = Date.now();
   }
+}
+
+function parseNoNewsReference(
+  reference: string | null,
+  recipientId: string,
+  channel: 'email' | 'whatsapp',
+): { ruleId: string; dateKey: string } | null {
+  if (!reference) return null;
+  const parts = reference.split(':');
+  if (
+    parts.length !== 6 ||
+    parts[0] !== 'digest' ||
+    parts[3] !== recipientId ||
+    parts[4] !== channel ||
+    parts[5] !== 'no-news' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(parts[2] ?? '')
+  ) {
+    return null;
+  }
+  return { ruleId: parts[1]!, dateKey: parts[2]! };
 }
 
 function normalizeWhatsAppNumber(value: string): string | null {
