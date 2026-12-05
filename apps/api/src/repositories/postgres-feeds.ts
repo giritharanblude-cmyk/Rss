@@ -1,6 +1,6 @@
 import { and, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Database } from '../db/client';
-import { deliveries, newsItems, sources } from '../db/schema';
+import { alertRuleSources, deliveries, newsItems, sources } from '../db/schema';
 import type { NewsCategory } from '../rss/categories';
 import type {
   NewsRecord,
@@ -10,6 +10,7 @@ import type {
   SourceRecord,
   SourceRepository,
 } from './feeds';
+import { SourceReferencedError } from './feeds';
 import type { SourceInput } from '@healthcare/shared';
 
 type SourceRow = typeof sources.$inferSelect;
@@ -71,7 +72,9 @@ export class PostgresFeedRepository
     const rows = await this.db
       .select()
       .from(sources)
-      .where(and(eq(sources.id, id), ...(ownerUserId ? [eq(sources.ownerUserId, ownerUserId)] : [])))
+      .where(
+        and(eq(sources.id, id), ...(ownerUserId ? [eq(sources.ownerUserId, ownerUserId)] : [])),
+      )
       .limit(1);
     return rows[0] ? toSource(rows[0]) : null;
   }
@@ -102,17 +105,33 @@ export class PostgresFeedRepository
     const rows = await this.db
       .update(sources)
       .set(values)
-      .where(and(eq(sources.id, id), ...(ownerUserId ? [eq(sources.ownerUserId, ownerUserId)] : [])))
+      .where(
+        and(eq(sources.id, id), ...(ownerUserId ? [eq(sources.ownerUserId, ownerUserId)] : [])),
+      )
       .returning();
     return rows[0] ? toSource(rows[0]) : null;
   }
 
   async deleteSource(id: string, ownerUserId?: string): Promise<boolean> {
-    const rows = await this.db
-      .delete(sources)
-      .where(and(eq(sources.id, id), ...(ownerUserId ? [eq(sources.ownerUserId, ownerUserId)] : [])))
-      .returning({ id: sources.id });
-    return rows.length === 1;
+    return this.db.transaction(async (tx) => {
+      const source = await tx
+        .select({ id: sources.id })
+        .from(sources)
+        .where(
+          and(eq(sources.id, id), ...(ownerUserId ? [eq(sources.ownerUserId, ownerUserId)] : [])),
+        )
+        .for('update')
+        .limit(1);
+      if (!source[0]) return false;
+      const references = await tx
+        .select({ id: alertRuleSources.alertRuleId })
+        .from(alertRuleSources)
+        .where(eq(alertRuleSources.sourceId, id))
+        .limit(1);
+      if (references[0]) throw new SourceReferencedError();
+      const rows = await tx.delete(sources).where(eq(sources.id, id)).returning({ id: sources.id });
+      return rows.length === 1;
+    });
   }
 
   async updateFetchState(

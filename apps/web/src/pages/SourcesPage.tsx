@@ -40,10 +40,7 @@ function sourceStatus(source: Source): { label: string; tone: 'working' | 'none'
   if (source.lastStatus === 'no_new_items' || source.lastStatus === 'not_modified') {
     return { label: 'No new items', tone: 'none' };
   }
-  if (
-    source.lastStatus !== null &&
-    source.lastStatus !== 'not_modified'
-  ) {
+  if (source.lastStatus !== null && source.lastStatus !== 'not_modified') {
     return { label: 'Error', tone: 'error' };
   }
   return { label: 'Not fetched yet', tone: 'none' };
@@ -59,7 +56,6 @@ function SourceForm({
   onCancel: () => void;
 }) {
   const [values, setValues] = useState(initial);
-  const [topicText, setTopicText] = useState(initial.topics.join(', '));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedCandidates, setFeedCandidates] = useState<DiscoveredFeed[]>([]);
@@ -86,17 +82,8 @@ function SourceForm({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const topics = topicText
-      .split(',')
-      .map((topic) => topic.trim())
-      .filter(Boolean);
-    if (values.mode === 'topics' && topics.length === 0) {
-      setError('Enter at least one topic for Specific Topics mode.');
-      return;
-    }
     const result = sourceInputSchema.safeParse({
       ...values,
-      topics,
       region: values.region?.trim() || null,
     });
     if (!result.success) {
@@ -136,7 +123,12 @@ function SourceForm({
         onChange={(event) => setValues({ ...values, website: event.target.value })}
         required
       />
-      <button type="button" className="button-secondary" disabled={busy} onClick={() => void discover()}>
+      <button
+        type="button"
+        className="button-secondary"
+        disabled={busy}
+        onClick={() => void discover()}
+      >
         {busy ? 'Checking page…' : 'Find feeds'}
       </button>
       {feedCandidates.length > 0 ? (
@@ -174,27 +166,6 @@ function SourceForm({
         onChange={(event) => setValues({ ...values, rssUrl: event.target.value })}
         required
       />
-      <label htmlFor="source-mode">Update mode</label>
-      <select
-        id="source-mode"
-        value={values.mode}
-        onChange={(event) =>
-          setValues({ ...values, mode: event.target.value as SourceInput['mode'] })
-        }
-      >
-        <option value="all">All Updates</option>
-        <option value="topics">Specific Topics</option>
-      </select>
-      {values.mode === 'topics' ? (
-        <>
-          <label htmlFor="source-topics">Topics (comma separated)</label>
-          <input
-            id="source-topics"
-            value={topicText}
-            onChange={(event) => setTopicText(event.target.value)}
-          />
-        </>
-      ) : null}
       <label htmlFor="source-region">Region (optional)</label>
       <input
         id="source-region"

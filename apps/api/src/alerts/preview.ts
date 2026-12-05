@@ -5,6 +5,7 @@ import type {
   AlertRuleRepository,
   RecipientRepository,
 } from '../repositories/recipients';
+import { AlertRuleSourceOwnerError } from '../repositories/recipients';
 import { HttpError } from '../errors';
 
 const defaultDigestRule: AlertRuleInput = {
@@ -44,6 +45,16 @@ export class AlertPreviewService {
         : { ...defaultDigestRule, kind: 'instant' as const, active: false });
     if (effectiveRule.kind !== input.kind)
       throw new HttpError(400, 'The alert rule type does not match.');
+    const sourceIds = effectiveRule.sourceIds ?? [];
+    if (sourceIds.length) {
+      if (!ownerUserId) throw new HttpError(400, 'Choose sources that belong to your account.');
+      try {
+        await this.rules.validateSourceIds(sourceIds, ownerUserId);
+      } catch (error) {
+        if (error instanceof AlertRuleSourceOwnerError) throw new HttpError(400, error.message);
+        throw error;
+      }
+    }
     if (!effectiveRule.active) {
       return {
         kind: input.kind,
@@ -97,6 +108,7 @@ export class AlertPreviewService {
         keywordCategoryItemCategories: recipient.topics.length
           ? recipient.topics
           : [...NEWS_CATEGORIES],
+        sourceIds,
         limit: input.limit,
       });
       if (!items.length) continue;
