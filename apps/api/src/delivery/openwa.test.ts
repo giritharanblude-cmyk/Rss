@@ -55,13 +55,14 @@ afterEach(async () => {
 const sendTestApiKey = 'openwa-test-api-key';
 
 async function connectedAdapter() {
-  mockOpenWaClient();
+  const { socket } = mockOpenWaClient();
   const adapter = new OpenWaSocketAdapter({
     socketUrl: 'https://openwa.test/socket/path',
     apiKey: sendTestApiKey,
     sessionId,
   });
   await adapter.connect();
+  socket.emit('message', sessionStatus(sessionId, 'ready'));
   return adapter;
 }
 
@@ -192,7 +193,9 @@ describe('OpenWA session subscription', () => {
       apiKey: 'test-key',
       sessionId,
     });
-    vi.spyOn(SocketClient, 'connect').mockRejectedValue(new Error(`Connection failed for ${sessionId}`));
+    vi.spyOn(SocketClient, 'connect').mockRejectedValue(
+      new Error(`Connection failed for ${sessionId}`),
+    );
 
     let thrown: unknown;
     try {
@@ -211,10 +214,58 @@ describe('OpenWA session subscription', () => {
   });
 });
 
+describe('OpenWA session start', () => {
+  it('requests session start with the configured session and API key', async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ status: 'initializing' }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const adapter = new OpenWaSocketAdapter({
+      socketUrl: 'https://openwa.test/socket/path',
+      apiKey: sendTestApiKey,
+      sessionId,
+    });
+
+    await adapter.startSession();
+
+    const [url, options] = fetchMock.mock.calls[0] ?? [];
+    expect(String(url)).toBe('https://openwa.test/api/sessions/configured-session/start');
+    expect(options?.method).toBe('POST');
+    expect(options?.headers).toEqual({ 'x-api-key': sendTestApiKey });
+    expect(options?.body).toBeUndefined();
+  });
+
+  it('pauses session start requests when OpenWA reports that a QR scan is required', async () => {
+    const { socket } = mockOpenWaClient();
+    const adapter = new OpenWaSocketAdapter({
+      socketUrl: 'https://openwa.test',
+      apiKey: sendTestApiKey,
+      sessionId,
+    });
+    await adapter.connect();
+    socket.emit('message', sessionStatus(sessionId, 'qr_ready'));
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ messageId: 'confirmed' })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await adapter.startSession();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await adapter.getStatus()).toMatchObject({
+      connected: false,
+      requiresQrScan: true,
+      detail: 'OpenWA session requires a QR scan; reconnect is paused until ready.',
+    });
+    socket.emit('message', sessionStatus(sessionId, 'ready'));
+    expect((await adapter.getStatus()).requiresQrScan).toBe(false);
+  });
+});
+
 describe('OpenWA text sending', () => {
   it('sends a REST request and resolves only after a confirmed response', async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      new Response(JSON.stringify({ messageId: 'confirmed' }), { status: 200 }),
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ messageId: 'confirmed' }), { status: 200 }),
     );
     vi.stubGlobal('fetch', fetchMock);
     const adapter = await connectedAdapter();
@@ -242,8 +293,9 @@ describe('OpenWA text sending', () => {
   it.each([400, 500])('returns the response reason for HTTP %i', async (status) => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-        new Response(JSON.stringify({ error: 'OpenWA rejected the send.' }), { status }),
+      vi.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
+          new Response(JSON.stringify({ error: 'OpenWA rejected the send.' }), { status }),
       ),
     );
     const adapter = await connectedAdapter();
@@ -253,11 +305,30 @@ describe('OpenWA text sending', () => {
     );
   });
 
+  it('classifies a session-not-started response as a retryable disconnected sender', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
+          new Response(JSON.stringify({ message: 'Session is not started.' }), { status: 400 }),
+      ),
+    );
+    const adapter = await connectedAdapter();
+
+    await expect(adapter.sendText('+14155550123', 'Test message')).rejects.toMatchObject({
+      name: 'WhatsAppNotConnectedError',
+      message: 'OpenWA session is not connected.',
+    });
+  });
+
   it('treats an error in a successful HTTP response as a failed send', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-        new Response(JSON.stringify({ error: 'OpenWA did not accept the send.' }), { status: 200 }),
+      vi.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
+          new Response(JSON.stringify({ error: 'OpenWA did not accept the send.' }), {
+            status: 200,
+          }),
       ),
     );
     const adapter = await connectedAdapter();
@@ -270,8 +341,9 @@ describe('OpenWA text sending', () => {
   it('does not report success without an OpenWA confirmation', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-        new Response(JSON.stringify({}), { status: 200 }),
+      vi.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
+          new Response(JSON.stringify({}), { status: 200 }),
       ),
     );
     const adapter = await connectedAdapter();
@@ -279,6 +351,25 @@ describe('OpenWA text sending', () => {
     await expect(adapter.sendText('+14155550123', 'Test message')).rejects.toThrow(
       'OpenWA response did not confirm the send.',
     );
+  });
+
+  it('does not send until the configured OpenWA session is ready', async () => {
+    const { socket } = mockOpenWaClient();
+    const adapter = new OpenWaSocketAdapter({
+      socketUrl: 'https://openwa.test',
+      apiKey: sendTestApiKey,
+      sessionId,
+    });
+    await adapter.connect();
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ messageId: 'confirmed' })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(adapter.sendText('+14155550123', 'Test message')).rejects.toThrow(
+      'OpenWA session is not connected.',
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    socket.emit('message', sessionStatus(sessionId, 'ready'));
+    await expect(adapter.sendText('+14155550123', 'Test message')).resolves.toBeUndefined();
   });
 
   it('returns a timeout reason after 15 seconds', async () => {
@@ -312,11 +403,12 @@ describe('OpenWA text sending', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-        new Response(
-          JSON.stringify({ error: `OpenWA rejected the send with ${sendTestApiKey}` }),
-          { status: 500 },
-        ),
+      vi.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
+          new Response(
+            JSON.stringify({ error: `OpenWA rejected the send with ${sendTestApiKey}` }),
+            { status: 500 },
+          ),
       ),
     );
     const adapter = await connectedAdapter();

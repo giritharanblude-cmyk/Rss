@@ -28,11 +28,11 @@ const delivery = {
   recipientId: recipient.id,
   recipientName: 'Asha',
   recipientContact: null,
-  channel: 'email',
+  channel: 'whatsapp',
   kind: 'manual',
   status: 'failed',
   attempts: 3,
-  lastError: 'Delivery failed; check the configured connection.',
+  lastError: 'WhatsApp send was not confirmed after 3 attempts: OpenWA session is not connected.',
 };
 const member = {
   id: '00000000-0000-4000-8000-000000000003',
@@ -79,7 +79,9 @@ describe('Phase 5 pages', () => {
 
     render(<App />);
     expect(
-      await screen.findByText('Delivery failed; check the configured connection.'),
+      await screen.findByText(
+        'WhatsApp send was not confirmed after 3 attempts: OpenWA session is not connected.',
+      ),
     ).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Export CSV' })).toHaveAttribute(
       'href',

@@ -582,6 +582,98 @@ describe('delivery pipeline', () => {
     });
   });
 
+  it('retries a disconnected WhatsApp sender twice, then exposes the final reason', async () => {
+    context = await createTestContext();
+    const recipient = await createConsentingRecipient(
+      context.master.id,
+      'Sender',
+      '88',
+      'whatsapp',
+    );
+    const item = await createNewsForOwner(
+      context.master.id,
+      '00000000-0000-4000-8000-000000000188',
+    );
+    await context.deliveries.enqueue(
+      {
+        ownerUserId: context.master.id,
+        recipientId: recipient.id,
+        channel: 'whatsapp',
+        kind: 'manual',
+        subjectOrRef: 'whatsapp-disconnected-retry',
+        newsItemIds: [item.id],
+      },
+      context.clock.now(),
+    );
+
+    await context.deliveryService.runPending();
+    let delivery = (await context.deliveries.list({ page: 1, pageSize: 10 })).items[0]!;
+    expect(delivery).toMatchObject({
+      status: 'retrying',
+      attempts: 1,
+      recipientId: recipient.id,
+      lastError: 'OpenWA session is not connected; delivery will be retried.',
+    });
+
+    context.clock.advance(30_000);
+    await context.deliveryService.runPending();
+    context.clock.advance(120_000);
+    await context.deliveryService.runPending();
+
+    delivery = (await context.deliveries.list({ page: 1, pageSize: 10 })).items[0]!;
+    expect(delivery).toMatchObject({
+      status: 'failed',
+      attempts: 3,
+      lastError:
+        'WhatsApp send was not confirmed after 3 attempts: OpenWA session is not connected.',
+    });
+    expect(context.whatsapp.sent).toHaveLength(0);
+  });
+
+  it('marks a WhatsApp delivery delivered only after the adapter confirms success', async () => {
+    context = await createTestContext();
+    const recipient = await createConsentingRecipient(
+      context.master.id,
+      'Sender',
+      '89',
+      'whatsapp',
+    );
+    const item = await createNewsForOwner(
+      context.master.id,
+      '00000000-0000-4000-8000-000000000189',
+    );
+    await context.deliveries.enqueue(
+      {
+        ownerUserId: context.master.id,
+        recipientId: recipient.id,
+        channel: 'whatsapp',
+        kind: 'manual',
+        subjectOrRef: 'whatsapp-explicit-success',
+        newsItemIds: [item.id],
+      },
+      context.clock.now(),
+    );
+    context.whatsapp.connected = true;
+    const send = vi
+      .spyOn(context.whatsapp, 'sendText')
+      .mockRejectedValueOnce(new Error('OpenWA response did not confirm the send.'))
+      .mockResolvedValueOnce(undefined);
+
+    await context.deliveryService.runPending();
+    expect((await context.deliveries.list({ page: 1, pageSize: 10 })).items[0]).toMatchObject({
+      status: 'retrying',
+      attempts: 1,
+    });
+
+    context.clock.advance(30_000);
+    await context.deliveryService.runPending();
+    expect((await context.deliveries.list({ page: 1, pageSize: 10 })).items[0]).toMatchObject({
+      status: 'delivered',
+      attempts: 2,
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('resumes a persisted pending job in a new worker instance', async () => {
     const { recipient, item } = await setupEmailDelivery();
     await context.deliveries.enqueue(
@@ -968,8 +1060,18 @@ describe('delivery pipeline', () => {
       { name: 'Cardiology', keywords: ['cardiology'] },
       context.master.id,
     );
-    const masterBoth = await createConsentingRecipient(context.master.id, 'Master both', '1', 'both');
-    const masterEmail = await createConsentingRecipient(context.master.id, 'Master email', '2', 'email');
+    const masterBoth = await createConsentingRecipient(
+      context.master.id,
+      'Master both',
+      '1',
+      'both',
+    );
+    const masterEmail = await createConsentingRecipient(
+      context.master.id,
+      'Master email',
+      '2',
+      'email',
+    );
     const memberBoth = await createConsentingRecipient(member.id, 'Member both', '3', 'both');
     const masterRule = await createDailyDigestRule(context.master.id, true, true, {
       channels: ['email', 'whatsapp'],
@@ -999,7 +1101,9 @@ describe('delivery pipeline', () => {
     const queued = (await context.deliveries.list({ page: 1, pageSize: 20 })).items;
     expect(queued).toHaveLength(5);
     expect(queued.every((delivery) => delivery.subjectOrRef?.endsWith(':no-news'))).toBe(true);
-    const masterDeliveries = queued.filter((delivery) => delivery.ownerUserId === context.master.id);
+    const masterDeliveries = queued.filter(
+      (delivery) => delivery.ownerUserId === context.master.id,
+    );
     const memberDeliveries = queued.filter((delivery) => delivery.ownerUserId === member.id);
     expect(masterDeliveries).toHaveLength(3);
     expect(memberDeliveries).toHaveLength(2);
@@ -1014,11 +1118,7 @@ describe('delivery pipeline', () => {
     const restartedWorker = createDigestDeliveryService(context.clock.now);
     await restartedWorker.runPending();
     expect(context.email.sent.map((message) => message.to).sort()).toEqual(
-      [
-        masterBoth.email!,
-        masterEmail.email!,
-        memberBoth.email!,
-      ].sort(),
+      [masterBoth.email!, masterEmail.email!, memberBoth.email!].sort(),
     );
     expect(context.whatsapp.sent.map((message) => message.number).sort()).toEqual(
       [masterBoth.whatsappE164!, memberBoth.whatsappE164!].sort(),
