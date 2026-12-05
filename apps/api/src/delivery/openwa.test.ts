@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SocketClient } from '@open-wa/wa-automate-socket-client';
+import type { EmailSender } from '../email/types';
 import { createTestContext, type TestContext } from '../test/helpers';
 import { loggerOptions } from '../logging';
+import { ConnectionMonitor, type ConnectionRecord, type ConnectionRepository } from './connections';
 import { OpenWaSocketAdapter } from './openwa';
 
 type OpenWaClient = Awaited<ReturnType<typeof SocketClient.connect>>;
@@ -234,6 +236,105 @@ describe('OpenWA session start', () => {
     expect(options?.method).toBe('POST');
     expect(options?.headers).toEqual({ 'x-api-key': sendTestApiKey });
     expect(options?.body).toBeUndefined();
+  });
+
+  it.each([
+    [400, 'Session is already started.'],
+    [409, 'Session is already running.'],
+  ])('treats an already-running session response (%i) as success', async (status, message) => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ message }), {
+            status,
+          }),
+      ),
+    );
+    const adapter = new OpenWaSocketAdapter({
+      socketUrl: 'https://openwa.test',
+      apiKey: sendTestApiKey,
+      sessionId,
+    });
+
+    await expect(adapter.startSession()).resolves.toBeUndefined();
+
+    expect(info).toHaveBeenCalledWith('openwa_session_already_running');
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('resets watchdog retry state when an already-started session is confirmed connected', async () => {
+    const { socket } = mockOpenWaClient();
+    const adapter = new OpenWaSocketAdapter({
+      socketUrl: 'https://openwa.test',
+      apiKey: sendTestApiKey,
+      sessionId,
+    });
+    await adapter.connect();
+    const repository: ConnectionRepository = {
+      list: async () => [],
+      save: async (_record: ConnectionRecord) => undefined,
+    };
+    const email: EmailSender = {
+      send: async () => undefined,
+      verify: async () => ({ ok: true }),
+    };
+    const monitor = new ConnectionMonitor(repository, email, adapter, () => new Date(0));
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ message: 'Session is already started.', status: 'connected' }),
+          {
+            status: 400,
+          },
+        ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await monitor.checkAndReconnect(() => undefined);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    socket.emit('message', sessionStatus(sessionId, 'disconnected'));
+    await monitor.checkAndReconnect(() => undefined);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs non-OK status and a sanitized, bounded reason', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const tail = 'Z'.repeat(120);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              message: `Unauthorized key ${sendTestApiKey} for session ${sessionId} from +14155550123 ${tail}`,
+            }),
+            { status: 401 },
+          ),
+      ),
+    );
+    const adapter = new OpenWaSocketAdapter({
+      socketUrl: 'https://openwa.test',
+      apiKey: sendTestApiKey,
+      sessionId,
+    });
+
+    await expect(adapter.startSession()).rejects.toThrow('HTTP 401');
+
+    expect(error).toHaveBeenCalledTimes(1);
+    const [event, fields] = error.mock.calls[0] ?? [];
+    expect(event).toBe('openwa_session_start_failed');
+    expect(fields).toMatchObject({ status: 401 });
+    const reason = (fields as { reason: string }).reason;
+    expect(reason.length).toBeLessThanOrEqual(80);
+    expect(reason).not.toContain(sendTestApiKey);
+    expect(reason).not.toContain(sessionId);
+    expect(reason).not.toContain('14155550123');
+    expect(reason).not.toContain(tail);
   });
 
   it('pauses session start requests when OpenWA reports that a QR scan is required', async () => {

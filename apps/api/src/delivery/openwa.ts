@@ -25,6 +25,32 @@ function messageFrom(value: unknown): IncomingWhatsAppMessage | null {
   return { from: record.from, body: record.body };
 }
 
+function sessionStartMessage(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return undefined;
+  const record = body as Record<string, unknown>;
+  const error = record.error;
+  const errorMessage =
+    typeof error === 'string'
+      ? error
+      : error &&
+          typeof error === 'object' &&
+          'message' in error &&
+          typeof error.message === 'string'
+        ? error.message
+        : undefined;
+  return typeof record.message === 'string'
+    ? record.message
+    : (errorMessage ?? (typeof record.details === 'string' ? record.details : undefined));
+}
+
+function isAlreadyRunningMessage(message: string | undefined): boolean {
+  return Boolean(
+    message &&
+    (/\bsession\b[\s\S]{0,80}\balready\s+(?:been\s+)?(?:started|running)\b/i.test(message) ||
+      /\balready\s+(?:been\s+)?(?:started|running)\b[\s\S]{0,80}\bsession\b/i.test(message)),
+  );
+}
+
 function responseErrorReason(body: unknown): string | undefined {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return undefined;
   const record = body as Record<string, unknown>;
@@ -154,17 +180,33 @@ export class OpenWaSocketAdapter implements WhatsAppAdapter {
         headers: { 'x-api-key': apiKey },
         signal: controller.signal,
       });
+      const responseText = await response.text();
       let body: unknown;
       try {
-        body = await response.json();
+        body = JSON.parse(responseText);
       } catch {
         body = undefined;
       }
+      const message = sessionStartMessage(body);
       const status =
         body && typeof body === 'object' && !Array.isArray(body) && 'status' in body
           ? (body as Record<string, unknown>).status
           : undefined;
       if (typeof status === 'string') this.handleSessionState(status.toLowerCase());
+      if (!response.ok) {
+        if (
+          !this.sessionRequiresQrScan &&
+          (response.status === 400 || response.status === 409) &&
+          isAlreadyRunningMessage(message)
+        ) {
+          console.info('openwa_session_already_running');
+          return;
+        }
+        console.error('openwa_session_start_failed', {
+          status: response.status,
+          reason: this.sanitizeSessionStartReason(message ?? responseText),
+        });
+      }
       if (!response.ok && !this.sessionRequiresQrScan) {
         throw new Error(`OpenWA session start failed with HTTP ${response.status}.`);
       }
@@ -352,5 +394,19 @@ export class OpenWaSocketAdapter implements WhatsAppAdapter {
 
   private redactApiKey(value: string): string {
     return this.config.apiKey ? value.split(this.config.apiKey).join('[redacted]') : value;
+  }
+
+  private sanitizeSessionStartReason(value: string): string {
+    const sensitiveValues = [
+      this.config.apiKey,
+      this.sessionId,
+      this.sessionId ? encodeURIComponent(this.sessionId) : undefined,
+      this.config.socketUrl,
+    ];
+    let reason = sensitiveValues
+      .filter((sensitive): sensitive is string => Boolean(sensitive))
+      .reduce((sanitized, sensitive) => sanitized.split(sensitive).join('[redacted]'), value);
+    reason = reason.replace(/(?:\+?\d[\d\s().-]{5,}\d)/g, '[redacted]');
+    return reason.slice(0, 80) || 'No reason provided.';
   }
 }
