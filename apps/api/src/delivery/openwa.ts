@@ -16,6 +16,8 @@ const SESSION_ID_NOT_SET = 'OpenWA session ID is not set';
 const SEND_TEXT_TIMEOUT_MS = 15_000;
 const SEND_TEXT_TIMEOUT_REASON = 'OpenWA send request timed out after 15 seconds.';
 const START_SESSION_TIMEOUT_MS = 15_000;
+const SESSION_STATUS_TIMEOUT_MS = 15_000;
+const SESSION_STATUS_SUBSCRIBE_TIMEOUT_MS = 15_000;
 const QR_SCAN_REASON = 'OpenWA session requires a QR scan; reconnect is paused until ready.';
 
 function messageFrom(value: unknown): IncomingWhatsAppMessage | null {
@@ -88,6 +90,9 @@ export class OpenWaSocketAdapter implements WhatsAppAdapter {
   private lastError: string | null = null;
   private sessionConnected = false;
   private sessionRequiresQrScan = false;
+  private connectionGeneration = 0;
+  private statusGeneration = 0;
+  private statusSubscriptionSequence = 0;
 
   constructor(private readonly config: OpenWaConfig) {}
 
@@ -112,20 +117,26 @@ export class OpenWaSocketAdapter implements WhatsAppAdapter {
       if (!this.client) {
         this.client = await SocketClient.connect(this.config.socketUrl, this.config.apiKey);
         this.client.socket.on('connect', () => {
+          this.connectionGeneration += 1;
+          this.statusGeneration += 1;
           this.sessionConnected = false;
           this.lastError = null;
-          this.subscribeToSessionStatus();
+          void this.subscribeToSessionStatus();
         });
         this.client.socket.on('connect_error', (error: Error) => {
+          this.connectionGeneration += 1;
+          this.statusGeneration += 1;
           this.sessionConnected = false;
           this.lastError = this.errorDetail(error);
         });
         this.client.socket.on('disconnect', () => {
+          this.connectionGeneration += 1;
+          this.statusGeneration += 1;
           this.sessionConnected = false;
         });
         this.client.socket.on('message', (message: unknown) => this.handleSessionStatus(message));
       }
-      this.subscribeToSessionStatus();
+      await this.subscribeToSessionStatus();
       void this.startListening().catch((error: unknown) => {
         this.lastError = this.errorDetail(error);
       });
@@ -200,6 +211,7 @@ export class OpenWaSocketAdapter implements WhatsAppAdapter {
           isAlreadyRunningMessage(message)
         ) {
           console.info('openwa_session_already_running');
+          await this.fetchCurrentSessionStatus(this.connectionGeneration);
           return;
         }
         console.error('openwa_session_start_failed', {
@@ -337,6 +349,8 @@ export class OpenWaSocketAdapter implements WhatsAppAdapter {
     const client = this.client;
     this.client = null;
     this.listening = false;
+    this.connectionGeneration += 1;
+    this.statusGeneration += 1;
     this.sessionConnected = false;
     this.sessionRequiresQrScan = false;
     if (client) await client.killSession();
@@ -352,14 +366,123 @@ export class OpenWaSocketAdapter implements WhatsAppAdapter {
     });
   }
 
-  private subscribeToSessionStatus(): void {
+  private async subscribeToSessionStatus(): Promise<void> {
+    const client = this.client;
     const sessionId = this.sessionId;
-    if (!this.client?.socket.connected || !sessionId) return;
-    this.client.socket.emit('message', {
-      type: 'subscribe',
-      sessionId,
-      events: ['session.status'],
+    if (!client?.socket.connected || !sessionId) return;
+    const generation = this.connectionGeneration;
+    const requestId = `session-status-${++this.statusSubscriptionSequence}`;
+    const subscribed = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (succeeded: boolean): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        client.socket.off('message', onMessage);
+        resolve(succeeded);
+      };
+      const onMessage = (message: unknown): void => {
+        if (!message || typeof message !== 'object') return;
+        const response = message as Record<string, unknown>;
+        if (response.requestId !== requestId) return;
+        if (
+          response.type === 'subscribed' &&
+          response.sessionId === sessionId &&
+          Array.isArray(response.events) &&
+          response.events.includes('session.status')
+        ) {
+          finish(true);
+        } else if (response.type === 'error') {
+          finish(false);
+        }
+      };
+      const timeout = setTimeout(() => finish(false), SESSION_STATUS_SUBSCRIBE_TIMEOUT_MS);
+      client.socket.on('message', onMessage);
+      try {
+        client.socket.emit('message', {
+          type: 'subscribe',
+          sessionId,
+          events: ['session.status'],
+          requestId,
+        });
+      } catch {
+        finish(false);
+      }
     });
+    if (generation !== this.connectionGeneration) return;
+    if (!subscribed) {
+      this.sessionConnected = false;
+      console.warn('openwa_session_status_subscribe_failed');
+      return;
+    }
+    await this.fetchCurrentSessionStatus(generation);
+  }
+
+  private async fetchCurrentSessionStatus(generation: number): Promise<void> {
+    const sessionId = this.sessionId;
+    const apiKey = this.config.apiKey;
+    const statusGeneration = this.statusGeneration;
+    if (generation !== this.connectionGeneration) return;
+    this.sessionConnected = false;
+    if (!sessionId || !apiKey || !this.config.socketUrl) {
+      console.warn('openwa_session_status_fetch_failed');
+      return;
+    }
+
+    let endpoint: URL;
+    try {
+      endpoint = new URL(
+        `/api/sessions/${encodeURIComponent(sessionId)}`,
+        new URL(this.config.socketUrl).origin,
+      );
+    } catch {
+      console.warn('openwa_session_status_fetch_failed');
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), SESSION_STATUS_TIMEOUT_MS);
+    try {
+      const response = await fetch(endpoint, {
+        method: 'GET',
+        redirect: 'error',
+        headers: { 'x-api-key': apiKey },
+        signal: controller.signal,
+      });
+      if (generation !== this.connectionGeneration || statusGeneration !== this.statusGeneration) {
+        return;
+      }
+      if (!response.ok) {
+        console.warn('openwa_session_status_fetch_failed', { status: response.status });
+        return;
+      }
+
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch {
+        body = undefined;
+      }
+      if (generation !== this.connectionGeneration || statusGeneration !== this.statusGeneration) {
+        return;
+      }
+      const status =
+        body && typeof body === 'object' && !Array.isArray(body) && 'status' in body
+          ? (body as Record<string, unknown>).status
+          : undefined;
+      const normalizedStatus = typeof status === 'string' ? status.toLowerCase() : undefined;
+      this.sessionConnected = normalizedStatus === 'ready' || normalizedStatus === 'connected';
+      if (!this.sessionConnected) {
+        console.warn('openwa_session_status_not_ready', { status: response.status });
+      }
+    } catch {
+      if (generation === this.connectionGeneration && statusGeneration === this.statusGeneration) {
+        this.sessionConnected = false;
+        console.warn('openwa_session_status_fetch_failed');
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   private handleSessionStatus(message: unknown): void {
@@ -380,6 +503,7 @@ export class OpenWaSocketAdapter implements WhatsAppAdapter {
   }
 
   private handleSessionState(status: string): void {
+    this.statusGeneration += 1;
     this.sessionConnected = status === 'ready' || status === 'connected';
     if (this.sessionConnected) this.sessionRequiresQrScan = false;
     else if (status === 'qr_ready') this.sessionRequiresQrScan = true;

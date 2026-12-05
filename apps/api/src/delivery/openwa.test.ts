@@ -14,6 +14,25 @@ const sessionId = 'configured-session';
 
 function mockOpenWaClient() {
   const socket = Object.assign(new EventEmitter(), { connected: true }) as unknown as OpenWaSocket;
+  socket.on('message', (frame: unknown) => {
+    if (!frame || typeof frame !== 'object') return;
+    const request = frame as Record<string, unknown>;
+    if (request.type !== 'subscribe' || !Array.isArray(request.events)) return;
+    queueMicrotask(() => {
+      socket.emit('message', {
+        type: 'subscribed',
+        sessionId: request.sessionId,
+        events: request.events,
+        requestId: request.requestId,
+      });
+    });
+  });
+  if (!vi.isMockFunction(globalThis.fetch)) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ status: 'disconnected' }), { status: 200 })),
+    );
+  }
   const client = {
     socket,
     sendText: vi.fn(),
@@ -58,6 +77,19 @@ const sendTestApiKey = 'openwa-test-api-key';
 
 async function connectedAdapter() {
   const { socket } = mockOpenWaClient();
+  const requestFetch = globalThis.fetch;
+  if (vi.isMockFunction(requestFetch)) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, options?: RequestInit) =>
+        options?.method === 'GET'
+          ? Promise.resolve(
+              new Response(JSON.stringify({ status: 'disconnected' }), { status: 200 }),
+            )
+          : requestFetch(input, options),
+      ),
+    );
+  }
   const adapter = new OpenWaSocketAdapter({
     socketUrl: 'https://openwa.test/socket/path',
     apiKey: sendTestApiKey,
@@ -69,6 +101,116 @@ async function connectedAdapter() {
 }
 
 describe('OpenWA session subscription', () => {
+  it('fetches the current status after subscribing and marks a connected session ready', async () => {
+    mockOpenWaClient();
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _options?: RequestInit) =>
+        new Response(JSON.stringify({ status: 'connected' }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const adapter = new OpenWaSocketAdapter({
+      socketUrl: 'https://openwa.test/socket/path',
+      apiKey: sendTestApiKey,
+      sessionId,
+    });
+
+    await adapter.connect();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchMock.mock.calls[0] ?? [];
+    expect(String(url)).toBe('https://openwa.test/api/sessions/configured-session');
+    expect(options?.method).toBe('GET');
+    expect(options?.headers).toEqual({ 'x-api-key': sendTestApiKey });
+    expect((await adapter.getStatus()).connected).toBe(true);
+  });
+
+  it('leaves readiness false when the current status is disconnected', async () => {
+    mockOpenWaClient();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ status: 'disconnected' }), { status: 200 })),
+    );
+    const adapter = new OpenWaSocketAdapter({
+      socketUrl: 'https://openwa.test',
+      apiKey: sendTestApiKey,
+      sessionId,
+    });
+
+    await adapter.connect();
+
+    expect((await adapter.getStatus()).connected).toBe(false);
+  });
+
+  it('refreshes readiness after an already-started response', async () => {
+    mockOpenWaClient();
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, options?: RequestInit) =>
+      options?.method === 'POST'
+        ? new Response(JSON.stringify({ message: 'Session is already started.' }), {
+            status: 400,
+          })
+        : new Response(JSON.stringify({ status: 'connected' }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const adapter = new OpenWaSocketAdapter({
+      socketUrl: 'https://openwa.test',
+      apiKey: sendTestApiKey,
+      sessionId,
+    });
+    await adapter.connect();
+
+    await adapter.startSession();
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect((await adapter.getStatus()).connected).toBe(true);
+  });
+
+  it('logs only the HTTP status when the status fetch fails', async () => {
+    mockOpenWaClient();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('', { status: 503 })),
+    );
+    const adapter = new OpenWaSocketAdapter({
+      socketUrl: 'https://openwa.test',
+      apiKey: sendTestApiKey,
+      sessionId,
+    });
+
+    await adapter.connect();
+
+    expect((await adapter.getStatus()).connected).toBe(false);
+    expect(warn).toHaveBeenCalledWith('openwa_session_status_fetch_failed', { status: 503 });
+    const log = JSON.stringify(warn.mock.calls);
+    expect(log).not.toContain(sendTestApiKey);
+    expect(log).not.toContain(sessionId);
+  });
+
+  it('fetches the current status again after a socket reconnect', async () => {
+    const { socket } = mockOpenWaClient();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'connected' }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 'disconnected' }), { status: 200 }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const adapter = new OpenWaSocketAdapter({
+      socketUrl: 'https://openwa.test',
+      apiKey: sendTestApiKey,
+      sessionId,
+    });
+    await adapter.connect();
+    expect((await adapter.getStatus()).connected).toBe(true);
+
+    socket.emit('disconnect');
+    socket.connected = true;
+    socket.emit('connect');
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    expect((await adapter.getStatus()).connected).toBe(false);
+  });
+
   it('sends a status subscribe frame for the configured session', async () => {
     const { emit } = mockOpenWaClient();
     const adapter = new OpenWaSocketAdapter({
@@ -282,24 +424,22 @@ describe('OpenWA session start', () => {
       verify: async () => ({ ok: true }),
     };
     const monitor = new ConnectionMonitor(repository, email, adapter, () => new Date(0));
-    const fetchMock = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({ message: 'Session is already started.', status: 'connected' }),
-          {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, options?: RequestInit) =>
+      options?.method === 'POST'
+        ? new Response(JSON.stringify({ message: 'Session is already started.' }), {
             status: 400,
-          },
-        ),
+          })
+        : new Response(JSON.stringify({ status: 'connected' }), { status: 200 }),
     );
     vi.stubGlobal('fetch', fetchMock);
 
     await monitor.checkAndReconnect(() => undefined);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
 
     socket.emit('message', sessionStatus(sessionId, 'disconnected'));
     await monitor.checkAndReconnect(() => undefined);
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it('logs non-OK status and a sanitized, bounded reason', async () => {
