@@ -14,7 +14,7 @@ import {
   buildNoNewsText,
   buildWhatsAppDigest,
 } from './message';
-import type { WhatsAppAdapter } from './whatsapp';
+import { WhatsAppNotConnectedError, type WhatsAppAdapter } from './whatsapp';
 
 const maxAttempts = 3;
 const retryDelaysMs = [30_000, 120_000];
@@ -399,7 +399,13 @@ export class DeliveryService {
       await this.deliveries.complete(jobId, deliveryId, this.options.now());
     } catch (error) {
       const attempt = context.delivery.attempts + 1;
-      const detail = 'Delivery failed; check the configured connection.';
+      const disconnected =
+        context.delivery.channel === 'whatsapp' && error instanceof WhatsAppNotConnectedError;
+      const detail = disconnected
+        ? attempt < maxAttempts
+          ? 'OpenWA session is not connected; delivery will be retried.'
+          : 'WhatsApp send was not confirmed after 3 attempts: OpenWA session is not connected.'
+        : 'Delivery failed; check the configured connection.';
       if (attempt < maxAttempts) {
         const delay = retryDelaysMs[attempt - 1] ?? retryDelaysMs[retryDelaysMs.length - 1]!;
         await this.deliveries.retry(
@@ -411,7 +417,16 @@ export class DeliveryService {
       } else {
         await this.deliveries.fail(jobId, deliveryId, detail);
       }
-      this.options.log?.('A delivery attempt failed.', error);
+      const delayMinutes =
+        attempt < maxAttempts
+          ? Math.round(
+              (retryDelaysMs[attempt - 1] ?? retryDelaysMs[retryDelaysMs.length - 1]!) / 60_000,
+            )
+          : 0;
+      this.options.log?.(
+        `delivery_send_failed attempt=${attempt} delayMinutes=${delayMinutes}`,
+        undefined,
+      );
     }
   }
 

@@ -169,12 +169,12 @@ async function main(): Promise<void> {
       app.log.error({ err: error }, 'Could not process incoming WhatsApp message.');
     });
   });
-  const stopConnections = startConnectionMonitor(connectionMonitor, (message, error) =>
-    app.log.error({ err: error }, message),
+  const stopConnections = startConnectionMonitor(connectionMonitor, (message) =>
+    app.log.error(message),
   );
   void whatsapp.connect().then(
     () => {},
-    (error: unknown) => app.log.warn({ err: error }, 'OpenWA is not connected.'),
+    () => app.log.warn('openwa_socket_connect_failed attempt=0 delayMinutes=0'),
   );
 
   let closing = false;
