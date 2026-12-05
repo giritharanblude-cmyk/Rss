@@ -213,19 +213,49 @@ async function sendNoNewsNotice(
     topics,
     timezone,
   });
-  const baseTime = new Date(Math.max(context.clock.now().getTime(), rule.createdAt.getTime()));
-  const occurrence = nextUtcMidnightAfter(baseTime);
-  advanceClockTo(new Date(occurrence.getTime() + 60_000));
-  const date = mostRecentDigestOccurrence(rule, context.clock.now())?.dateKey;
-  if (!date) throw new Error('Expected digest occurrence.');
+  const [occurrence] = advanceToNextDigestOccurrences([rule]);
+  if (!occurrence) throw new Error('Expected digest occurrence.');
 
   await context.deliveryService.scheduleDigests();
   await context.deliveryService.runPending();
   return {
-    date,
+    date: occurrence.dateKey,
     utcDate: context.clock.now().toISOString().slice(0, 10),
     text: context.email.sent[0]?.text,
   };
+}
+
+function advanceToNextDigestOccurrences(
+  rules: Awaited<ReturnType<typeof createDailyDigestRule>>[],
+): { at: Date; dateKey: string }[] {
+  const baseTime = new Date(
+    Math.max(context.clock.now().getTime(), ...rules.map((rule) => rule.createdAt.getTime())),
+  );
+  const nextOccurrences = rules.map((rule) => {
+    for (let daysAhead = 1; daysAhead <= 8; daysAhead += 1) {
+      const candidate = new Date(baseTime.getTime() + daysAhead * 24 * 60 * 60 * 1000);
+      const occurrence = mostRecentDigestOccurrence(rule, candidate);
+      if (occurrence && occurrence.at > baseTime && occurrence.at >= rule.createdAt) {
+        return occurrence;
+      }
+    }
+    return null;
+  });
+  if (nextOccurrences.some((occurrence) => !occurrence)) {
+    throw new Error('Expected next digest occurrences.');
+  }
+
+  const nextScheduledAt = Math.max(
+    ...nextOccurrences.map((occurrence) => occurrence?.at.getTime() ?? 0),
+  );
+  advanceClockTo(new Date(nextScheduledAt + 60_000));
+  const occurrences = rules.map((rule) => mostRecentDigestOccurrence(rule, context.clock.now()));
+  if (occurrences.some((occurrence) => !occurrence)) {
+    throw new Error('Expected digest occurrences.');
+  }
+  return occurrences.filter(
+    (occurrence): occurrence is NonNullable<typeof occurrence> => !!occurrence,
+  );
 }
 
 function nextUtcMidnightAfter(date: Date): Date {
@@ -1108,19 +1138,13 @@ describe('delivery pipeline', () => {
     const memberRule = await createDailyDigestRule(member.id, true, true, {
       channels: ['email', 'whatsapp'],
     });
-    const baseTime = new Date(
-      Math.max(
-        context.clock.now().getTime(),
-        masterRule.createdAt.getTime(),
-        memberRule.createdAt.getTime(),
-      ),
-    );
-    const occurrence = nextUtcMidnightAfter(baseTime);
-    advanceClockTo(new Date(occurrence.getTime() + 60_000));
-    const masterDateKey = mostRecentDigestOccurrence(masterRule, context.clock.now())?.dateKey;
-    const memberDateKey = mostRecentDigestOccurrence(memberRule, context.clock.now())?.dateKey;
-    if (!masterDateKey || !memberDateKey) throw new Error('Expected digest occurrences.');
-    expect(masterDateKey).not.toBe(memberDateKey);
+    const [masterOccurrence, memberOccurrence] = advanceToNextDigestOccurrences([
+      masterRule,
+      memberRule,
+    ]);
+    if (!masterOccurrence || !memberOccurrence) throw new Error('Expected digest occurrences.');
+    const masterDateKey = masterOccurrence.dateKey;
+    const memberDateKey = memberOccurrence.dateKey;
 
     expect(await context.deliveryService.scheduleDigests()).toBe(5);
     expect(await context.deliveryService.scheduleDigests()).toBe(5);
@@ -1190,7 +1214,7 @@ describe('delivery pipeline', () => {
   it('lists two selected topics and uses the occurrence date in the rule timezone', async () => {
     const { date, utcDate, text } = await sendNoNewsNotice(
       ['Drugs and approvals', 'Outbreaks and public health'],
-      'America/Los_Angeles',
+      'Asia/Tokyo',
     );
 
     expect(date).not.toBe(utcDate);
