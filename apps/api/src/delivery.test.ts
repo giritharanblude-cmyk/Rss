@@ -202,6 +202,32 @@ async function createConsentingRecipient(
   return recipient;
 }
 
+async function sendNoNewsNotice(
+  topics: AlertRuleInput['topics'],
+  timezone: string,
+): Promise<{ date: string; utcDate: string; text: string | undefined }> {
+  context = await createTestContext();
+  await createConsentingRecipient(context.master.id, 'No-news recipient', '98', 'email');
+  const rule = await createDailyDigestRule(context.master.id, true, true, {
+    channels: ['email'],
+    topics,
+    timezone,
+  });
+  const baseTime = new Date(Math.max(context.clock.now().getTime(), rule.createdAt.getTime()));
+  const occurrence = nextUtcMidnightAfter(baseTime);
+  advanceClockTo(new Date(occurrence.getTime() + 60_000));
+  const date = mostRecentDigestOccurrence(rule, context.clock.now())?.dateKey;
+  if (!date) throw new Error('Expected digest occurrence.');
+
+  await context.deliveryService.scheduleDigests();
+  await context.deliveryService.runPending();
+  return {
+    date,
+    utcDate: context.clock.now().toISOString().slice(0, 10),
+    text: context.email.sent[0]?.text,
+  };
+}
+
 function nextUtcMidnightAfter(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1));
 }
@@ -1143,6 +1169,34 @@ describe('delivery pipeline', () => {
         (delivery) => delivery.status === 'delivered',
       ),
     ).toBe(true);
+  });
+
+  it('uses All categories when all six fixed topics are selected', async () => {
+    const { date, text } = await sendNoNewsNotice(
+      [
+        'Outbreaks and public health',
+        'Drugs and approvals',
+        'Clinical trials and research',
+        'Digital health and AI',
+        'Policy and regulation',
+        'Hospitals and industry',
+      ],
+      'UTC',
+    );
+
+    expect(text).toBe(`There is no news on ${date} on All categories, Have a nice day`);
+  });
+
+  it('lists two selected topics and uses the occurrence date in the rule timezone', async () => {
+    const { date, utcDate, text } = await sendNoNewsNotice(
+      ['Drugs and approvals', 'Outbreaks and public health'],
+      'America/Los_Angeles',
+    );
+
+    expect(date).not.toBe(utcDate);
+    expect(text).toBe(
+      `There is no news on ${date} on Drugs and approvals, Outbreaks and public health, Have a nice day`,
+    );
   });
 
   it('catches up only the most recent occurrence after a long outage', async () => {
