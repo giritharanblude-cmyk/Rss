@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { NEWS_CATEGORIES } from '@healthcare/shared';
 import type { AlertPreviewService } from '../alerts/preview';
 import type { EmailSender } from '../email/types';
 import type {
@@ -377,7 +378,13 @@ export class DeliveryService {
           rule.keywordCategoryIds,
         );
         const topics = [...rule.topics, ...categories.map((category) => category.name)];
-        const topic = topics.length ? topics.join(', ') : 'All categories';
+        const selectedTopics = new Set<string>(rule.topics);
+        const allFixedTopicsSelected = NEWS_CATEGORIES.filter(
+          (category) => category !== 'Uncategorized',
+        ).every((category) => selectedTopics.has(category));
+        const hasNoTopicSelection = rule.topics.length === 0 && categories.length === 0;
+        const topic =
+          hasNoTopicSelection || allFixedTopicsSelected ? 'All categories' : topics.join(', ');
         if (context.delivery.channel === 'whatsapp') {
           await this.throttleWhatsApp();
           await this.whatsapp.sendText(to, buildNoNewsText(noNewsRef.dateKey, topic));
