@@ -655,6 +655,145 @@ describe('alerts and schedule', () => {
     expect(disabled.json()).toMatchObject({ recipientCount: 0, itemCount: 0, groups: [] });
   });
 
+  it('uses all owner sources by default and only selected sources when configured', async () => {
+    context = await createTestContext();
+    const cookie = await masterCookie();
+    const member = await seedMember(context.users, {
+      name: 'Mina',
+      email: 'mina@example.test',
+      password: 'member-password-1',
+    });
+    const recipient = await context.recipients.createRecipient(
+      { ...recipientInput, channel: 'email', whatsappE164: null },
+      'source-selection-recipient',
+      context.master.id,
+    );
+    await context.recipients.setConsent(
+      recipient.id,
+      'granted',
+      context.clock.now(),
+      'Consent recorded',
+      context.master.id,
+    );
+    const sourceInput = {
+      website: 'https://news.example.test',
+      mode: 'all' as const,
+      topics: [],
+      region: null,
+      intervalMinutes: 60 as const,
+      active: true,
+    };
+    const firstSource = await context.feeds.createSource(
+      { ...sourceInput, name: 'First source', rssUrl: 'https://news.example.test/first.xml' },
+      context.master.id,
+    );
+    const secondSource = await context.feeds.createSource(
+      { ...sourceInput, name: 'Second source', rssUrl: 'https://news.example.test/second.xml' },
+      context.master.id,
+    );
+    const memberSource = await context.feeds.createSource(
+      { ...sourceInput, name: 'Member source', rssUrl: 'https://news.example.test/member.xml' },
+      member.id,
+    );
+    for (const [sourceId, headline] of [
+      [firstSource.id, 'First owner item'],
+      [secondSource.id, 'Second owner item'],
+      [memberSource.id, 'Member-only item'],
+    ] as const) {
+      await context.feeds.addNewsForTest(
+        {
+          sourceId,
+          headline,
+          summary: 'Public health news',
+          category: 'Outbreaks and public health',
+          publishedAt: context.clock.now(),
+        },
+        context.clock.now(),
+      );
+    }
+
+    const allSourcesRule = await context.recipients.createAlertRule(digestRule, context.master.id);
+    const selectedSourceRule = await context.recipients.createAlertRule(
+      { ...digestRule, sourceIds: [secondSource.id] },
+      context.master.id,
+    );
+    async function previewRule(ruleId: string) {
+      return context.app.inject({
+        method: 'POST',
+        url: '/api/alert-rules/preview',
+        headers: { cookie },
+        payload: { kind: 'digest', ruleId, limit: 10 },
+      });
+    }
+    function headlines(response: { json(): unknown }): string[] {
+      const body = response.json() as {
+        groups: { itemsByCategory: { items: { headline: string }[] }[] }[];
+      };
+      return body.groups.flatMap((group) =>
+        group.itemsByCategory.flatMap((category) => category.items.map((item) => item.headline)),
+      );
+    }
+
+    const allSourcesPreview = await previewRule(allSourcesRule.id);
+    const selectedSourcePreview = await previewRule(selectedSourceRule.id);
+    expect(allSourcesPreview.statusCode).toBe(200);
+    expect(headlines(allSourcesPreview)).toEqual(['First owner item', 'Second owner item']);
+    expect(selectedSourcePreview.statusCode).toBe(200);
+    expect(headlines(selectedSourcePreview)).toEqual(['Second owner item']);
+  });
+
+  it('rejects foreign source IDs on rule creation and inline preview', async () => {
+    context = await createTestContext();
+    const cookie = await masterCookie();
+    const member = await seedMember(context.users, {
+      name: 'Mina',
+      email: 'mina@example.test',
+      password: 'member-password-1',
+    });
+    const foreignSource = await context.feeds.createSource(
+      {
+        name: 'Member source',
+        website: 'https://member.example.test',
+        rssUrl: 'https://member.example.test/feed.xml',
+        mode: 'all',
+        topics: [],
+        region: null,
+        intervalMinutes: 60,
+        active: true,
+      },
+      member.id,
+    );
+    const created = await context.app.inject({
+      method: 'POST',
+      url: '/api/alert-rules',
+      headers: { cookie },
+      payload: { ...digestRule, sourceIds: [foreignSource.id] },
+    });
+    const ownRule = await context.recipients.createAlertRule(digestRule, context.master.id);
+    const updated = await context.app.inject({
+      method: 'PATCH',
+      url: `/api/alert-rules/${ownRule.id}`,
+      headers: { cookie },
+      payload: { ...digestRule, sourceIds: [foreignSource.id] },
+    });
+    const preview = await context.app.inject({
+      method: 'POST',
+      url: '/api/alert-rules/preview',
+      headers: { cookie },
+      payload: {
+        kind: 'digest',
+        rule: { ...digestRule, sourceIds: [foreignSource.id] },
+        limit: 10,
+      },
+    });
+    expect(created.statusCode).toBe(400);
+    expect(created.json()).toEqual({ error: 'Choose sources that belong to your account.' });
+    expect(updated.statusCode).toBe(400);
+    expect(updated.json()).toEqual({ error: 'Choose sources that belong to your account.' });
+    expect(preview.statusCode).toBe(400);
+    expect(preview.json()).toEqual({ error: 'Choose sources that belong to your account.' });
+  });
+
   it('defaults no-news notices on and supports saving an active instant alert', async () => {
     context = await createTestContext();
     const cookie = await masterCookie();

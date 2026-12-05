@@ -9,6 +9,7 @@ import {
   type AlertRuleInput,
   type KeywordCategory,
   type KeywordCategoryInput,
+  type Source,
 } from '@healthcare/shared';
 import { api, ApiError, type AlertPreview } from '../api/client';
 import {
@@ -30,12 +31,23 @@ const defaultRule: AlertRuleInput = {
   timeLocal: '08:00',
   timezone: 'Asia/Kolkata',
   topics: [],
+  sourceIds: [],
   channels: ['email'],
   active: true,
   sendNoNews: true,
 };
 const blankKeywordCategory: KeywordCategoryInput = { name: '', keywords: [] };
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+async function listAllSources(): Promise<Source[]> {
+  const first = await api.sources({ page: 1, pageSize });
+  const remaining = await Promise.all(
+    Array.from({ length: Math.ceil(first.total / pageSize) - 1 }, (_, index) =>
+      api.sources({ page: index + 2, pageSize }),
+    ),
+  );
+  return [...first.sources, ...remaining.flatMap((page) => page.sources)];
+}
 
 function messageOf(error: unknown): string {
   if (error instanceof ApiError) return error.message;
@@ -55,6 +67,12 @@ export function AlertsPage() {
   const keywordCategories = useQuery({
     queryKey: ['keyword-categories', me.data?.user.id],
     queryFn: listKeywordCategories,
+    retry: false,
+    enabled: Boolean(me.data),
+  });
+  const sources = useQuery({
+    queryKey: ['sources-for-alert-rules', me.data?.user.id],
+    queryFn: listAllSources,
     retry: false,
     enabled: Boolean(me.data),
   });
@@ -168,6 +186,16 @@ export function AlertsPage() {
         ? selected.filter((value) => value !== id)
         : [...selected, id],
       topicSetId: null,
+    });
+  }
+
+  function toggleSource(id: string) {
+    const selected = values.sourceIds ?? [];
+    setValues({
+      ...values,
+      sourceIds: selected.includes(id)
+        ? selected.filter((sourceId) => sourceId !== id)
+        : [...selected, id],
     });
   }
 
@@ -520,6 +548,29 @@ export function AlertsPage() {
             </button>
           </fieldset>
           <fieldset className="topic-options">
+            <legend>Sources</legend>
+            <p className="form-hint">No sources selected means this rule reads all your sources.</p>
+            {sources.isLoading ? <p>Loading sources…</p> : null}
+            {sources.isError ? (
+              <p className="banner banner-error" role="alert">
+                Sources could not be loaded.
+              </p>
+            ) : null}
+            {sources.data?.map((source) => (
+              <label className="check-option" key={source.id}>
+                <input
+                  type="checkbox"
+                  checked={(values.sourceIds ?? []).includes(source.id)}
+                  onChange={() => toggleSource(source.id)}
+                />
+                {source.name}
+              </label>
+            ))}
+            {sources.data?.length === 0 ? (
+              <p className="empty-state">Add a source before selecting sources for a rule.</p>
+            ) : null}
+          </fieldset>
+          <fieldset className="topic-options">
             <legend>Channels</legend>
             {(['email', 'whatsapp'] as const).map((channel) => (
               <label className="check-option" key={channel}>
@@ -620,6 +671,18 @@ export function AlertsPage() {
                     ? 'Keyword categories only'
                     : 'All categories')}{' '}
                 · Channels: {rule.channels.join(', ')}
+              </p>
+              <p>
+                Reads from:{' '}
+                {rule.sourceIds?.length
+                  ? rule.sourceIds
+                      .map(
+                        (id) =>
+                          sources.data?.find((source) => source.id === id)?.name ??
+                          'Unknown source',
+                      )
+                      .join(', ')
+                  : 'All your sources'}
               </p>
               {rule.keywordCategoryIds?.length ? (
                 <p>

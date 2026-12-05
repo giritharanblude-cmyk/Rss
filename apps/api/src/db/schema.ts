@@ -262,6 +262,22 @@ export const alertRuleKeywordCategories = pgTable(
   ],
 );
 
+export const alertRuleSources = pgTable(
+  'alert_rule_sources',
+  {
+    alertRuleId: uuid('alert_rule_id')
+      .notNull()
+      .references(() => alertRules.id, { onDelete: 'cascade' }),
+    sourceId: uuid('source_id')
+      .notNull()
+      .references(() => sources.id, { onDelete: 'restrict' }),
+  },
+  (table) => [
+    uniqueIndex('alert_rule_sources_unique').on(table.alertRuleId, table.sourceId),
+    index('alert_rule_sources_source_id_idx').on(table.sourceId),
+  ],
+);
+
 export const deliveries = pgTable(
   'deliveries',
   {

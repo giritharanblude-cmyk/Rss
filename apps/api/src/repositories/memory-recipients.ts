@@ -8,7 +8,9 @@ import type {
 import { matchesKeywordCategory } from '../alerts/category-matcher';
 import type { NewsCategory } from '../rss/categories';
 import type { DashboardRepository } from './dashboard';
+import type { SourceRepository } from './feeds';
 import {
+  AlertRuleSourceOwnerError,
   KeywordCategoryConflictError,
   KeywordCategoryOwnerError,
   TopicSetOwnerError,
@@ -39,6 +41,7 @@ export class MemoryRecipientRepository
   constructor(
     private readonly dashboard: DashboardRepository,
     private readonly defaultOwnerUserId = 'test-owner',
+    private readonly sources: SourceRepository,
   ) {}
 
   async listKeywordCategories(
@@ -315,18 +318,37 @@ export class MemoryRecipientRepository
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   }
 
+  async validateSourceIds(sourceIds: string[], ownerUserId: string): Promise<void> {
+    if (!sourceIds.length) return;
+    const ownedIds = new Set(
+      (await this.sources.listSources(ownerUserId)).map((source) => source.id),
+    );
+    if (sourceIds.some((sourceId) => !ownedIds.has(sourceId))) {
+      throw new AlertRuleSourceOwnerError();
+    }
+  }
+
+  async isSourceReferenced(sourceId: string, ownerUserId: string): Promise<boolean> {
+    return [...this.rules.values()].some(
+      (rule) => rule.ownerUserId === ownerUserId && rule.sourceIds.includes(sourceId),
+    );
+  }
+
   async createAlertRule(
     input: AlertRuleInput,
     ownerUserId = this.defaultOwnerUserId,
   ): Promise<AlertRuleRecord> {
     const keywordCategoryIds = input.keywordCategoryIds ?? [];
+    const sourceIds = input.sourceIds ?? [];
     this.assertOwnedKeywordCategoryIds(keywordCategoryIds, ownerUserId);
+    await this.validateSourceIds(sourceIds, ownerUserId);
     const topicSetId = input.topicSetId ?? null;
     this.assertOwnedTopicSetId(topicSetId, ownerUserId);
     const record: AlertRuleRecord = {
       ...input,
       sendNoNews: input.sendNoNews ?? true,
       keywordCategoryIds: [...keywordCategoryIds],
+      sourceIds: [...sourceIds],
       topicSetId,
       id: randomUUID(),
       ownerUserId,
@@ -344,13 +366,16 @@ export class MemoryRecipientRepository
     const current = this.rules.get(id);
     if (!current || (ownerUserId && current.ownerUserId !== ownerUserId)) return null;
     const keywordCategoryIds = input.keywordCategoryIds ?? [];
+    const sourceIds = input.sourceIds ?? current.sourceIds;
     this.assertOwnedKeywordCategoryIds(keywordCategoryIds, current.ownerUserId);
+    await this.validateSourceIds(sourceIds, current.ownerUserId);
     const topicSetId = input.topicSetId === undefined ? current.topicSetId : input.topicSetId;
     this.assertOwnedTopicSetId(topicSetId, current.ownerUserId);
     const updated = {
       ...input,
       sendNoNews: input.sendNoNews ?? true,
       keywordCategoryIds: [...keywordCategoryIds],
+      sourceIds: [...sourceIds],
       topicSetId,
       id,
       ownerUserId: current.ownerUserId,
@@ -378,24 +403,30 @@ export class MemoryRecipientRepository
     categories: NewsCategory[];
     keywordCategories: KeywordCategoryRecord[];
     keywordCategoryItemCategories: NewsCategory[];
+    sourceIds: string[];
     limit: number;
   }): Promise<PreviewNewsRecord[]> {
     const candidateCategories = [
       ...new Set([...options.categories, ...options.keywordCategoryItemCategories]),
     ];
     if (!candidateCategories.length) return [];
+    const selectedSourceIds = options.sourceIds.length ? options.sourceIds : [undefined];
     const pages = await Promise.all(
-      candidateCategories.map((category) =>
-        this.dashboard.listNews({
-          category,
-          ownerUserId: options.ownerUserId,
-          page: 1,
-          pageSize: Math.min(Math.max(options.limit, 20), 50),
-        }),
+      candidateCategories.flatMap((category) =>
+        selectedSourceIds.map((sourceId) =>
+          this.dashboard.listNews({
+            category,
+            ownerUserId: options.ownerUserId,
+            sourceId,
+            page: 1,
+            pageSize: Math.min(Math.max(options.limit, 20), 50),
+          }),
+        ),
       ),
     );
     return pages
       .flatMap((page) => page.items)
+      .filter((item) => !options.sourceIds.length || options.sourceIds.includes(item.sourceId))
       .filter((item) => !options.importantOnly || item.important)
       .filter(
         (item) =>

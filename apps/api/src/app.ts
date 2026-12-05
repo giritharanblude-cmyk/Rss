@@ -186,6 +186,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       auth: authService,
       jwtSecret: deps.jwtSecret,
       sources: deps.sources,
+      rules: deps.alertRules,
       tests: feedTests,
       discovery: feedService,
     });
@@ -250,8 +251,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         openwa: {
           status: openwaStatus.connected ? ('ok' as const) : ('unknown' as const),
           detail: openwaStatus.connected
-              ? 'WhatsApp socket connected'
-              : openwaStatus.detail || 'WhatsApp socket not connected.',
+            ? 'WhatsApp socket connected'
+            : openwaStatus.detail || 'WhatsApp socket not connected.',
         },
         scheduler: { status: 'ok' as const, detail: 'Background jobs online.' },
       },

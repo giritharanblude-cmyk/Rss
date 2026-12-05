@@ -26,6 +26,7 @@ import { HttpError } from '../errors';
 import {
   KeywordCategoryConflictError,
   KeywordCategoryOwnerError,
+  AlertRuleSourceOwnerError,
   TopicSetOwnerError,
 } from '../repositories/recipients';
 import type {
@@ -102,6 +103,9 @@ async function categoryOperation<T>(operation: Promise<T>): Promise<T> {
       throw new HttpError(400, error.message);
     }
     if (error instanceof TopicSetOwnerError) {
+      throw new HttpError(400, error.message);
+    }
+    if (error instanceof AlertRuleSourceOwnerError) {
       throw new HttpError(400, error.message);
     }
     if (error instanceof KeywordCategoryConflictError) {

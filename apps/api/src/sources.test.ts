@@ -61,6 +61,47 @@ describe('source management routes', () => {
     expect(deleted.statusCode).toBe(204);
   });
 
+  it('refuses to delete a source referenced by an alert rule', async () => {
+    context = await createTestContext();
+    const { cookie } = await loginAndVerify(
+      context.app,
+      context.email,
+      'Admin',
+      'master-password-1',
+    );
+    const source = await context.feeds.createSource(validSource, context.master.id);
+    const rule = await context.recipients.createAlertRule(
+      {
+        kind: 'digest',
+        daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        timeLocal: '08:00',
+        timezone: 'Asia/Kolkata',
+        topics: [],
+        sourceIds: [source.id],
+        channels: ['email'],
+        active: true,
+        sendNoNews: true,
+      },
+      context.master.id,
+    );
+
+    const deletion = await context.app.inject({
+      method: 'DELETE',
+      url: `/api/sources/${source.id}`,
+      headers: { cookie, 'content-type': 'application/json' },
+      payload: '',
+    });
+
+    expect(deletion.statusCode).toBe(409);
+    expect(deletion.json()).toEqual({
+      error: 'Remove this source from all alert rules before deleting it.',
+    });
+    expect(await context.feeds.findSource(source.id, context.master.id)).not.toBeNull();
+    expect(await context.recipients.listAlertRules(context.master.id)).toMatchObject([
+      { id: rule.id, sourceIds: [source.id] },
+    ]);
+  });
+
   it('validates feed URLs and only allows configured intervals', async () => {
     context = await createTestContext();
     const { cookie } = await loginAndVerify(

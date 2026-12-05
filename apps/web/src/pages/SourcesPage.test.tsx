@@ -345,10 +345,64 @@ describe('SourcesPage', () => {
     fireEvent.change(screen.getByLabelText(/^website$/i), {
       target: { value: 'https://news.example.test' },
     });
-    fireEvent.change(screen.getByLabelText(/update mode/i), { target: { value: 'topics' } });
+    expect(screen.queryByLabelText(/update mode/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/source topics/i)).not.toBeInTheDocument();
+  });
+
+  it('keeps hidden update mode and topics when editing a source', async () => {
+    let updatedSource: Record<string, unknown> | null = null;
+    const source = {
+      id: '00000000-0000-4000-8000-000000000020',
+      name: 'Topic source',
+      website: 'https://topic.example.test',
+      rssUrl: 'https://topic.example.test/feed.xml',
+      mode: 'topics',
+      topics: ['Outbreaks and public health'],
+      region: 'North',
+      intervalMinutes: 360,
+      active: true,
+      lastFetchedAt: null,
+      lastStatus: null,
+      lastErrorMessage: null,
+      createdAt: '2026-11-04T08:00:00.000Z',
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/api/auth/me') {
+        return jsonResponse(200, {
+          user: {
+            id: '00000000-0000-4000-8000-000000000001',
+            name: 'Mina',
+            role: 'member',
+          },
+        });
+      }
+      if (String(input).startsWith('/api/sources/') && init?.method === 'PATCH') {
+        updatedSource = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return jsonResponse(200, { source: { ...source, ...updatedSource } });
+      }
+      if (String(input) === '/api/sources') {
+        return jsonResponse(200, { sources: [source], page: 1, pageSize: 25, total: 1 });
+      }
+      return jsonResponse(204, {});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect(screen.queryByLabelText(/update mode/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/source topics/i)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/source name/i), {
+      target: { value: 'Updated topic source' },
+    });
     fireEvent.click(screen.getByRole('button', { name: /save source/i }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Enter at least one topic for Specific Topics mode.',
-    );
+
+    expect(await screen.findByText('Source updated.')).toBeInTheDocument();
+    expect(updatedSource).toMatchObject({
+      name: 'Updated topic source',
+      mode: 'topics',
+      topics: ['Outbreaks and public health'],
+      region: 'North',
+      intervalMinutes: 360,
+    });
   });
 });

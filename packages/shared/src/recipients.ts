@@ -57,6 +57,12 @@ export const keywordCategoryIdsSchema = z
     message: 'Choose each category only once.',
   });
 
+export const alertRuleSourceIdsSchema = z
+  .array(z.string().uuid())
+  .refine((ids) => new Set(ids).size === ids.length, {
+    message: 'Choose each source only once.',
+  });
+
 export const topicSetInputSchema = z
   .object({
     name: z.string().trim().min(1, 'Enter a topic set name').max(80),
@@ -146,6 +152,7 @@ export const alertRuleInputSchema = z
     topicSetId: z.string().uuid().nullable().optional(),
     topics: z.array(z.enum(TOPIC_CATEGORIES)).max(TOPIC_CATEGORIES.length),
     keywordCategoryIds: keywordCategoryIdsSchema.optional(),
+    sourceIds: alertRuleSourceIdsSchema.optional(),
     channels: z.array(alertChannelSchema).min(1).max(2),
     active: z.boolean(),
     sendNoNews: z.boolean().default(true),
@@ -158,6 +165,7 @@ export type AlertRuleInput = z.infer<typeof alertRuleInputSchema>;
 export const alertRuleSchema = alertRuleInputSchema.safeExtend({
   topicSetId: z.string().uuid().nullable(),
   keywordCategoryIds: keywordCategoryIdsSchema,
+  sourceIds: alertRuleSourceIdsSchema,
   id: z.string().uuid(),
   createdAt: z.string().datetime(),
 });

@@ -10,6 +10,7 @@ import {
 import type { Database } from '../db/client';
 import {
   alertRuleKeywordCategories,
+  alertRuleSources,
   alertRules,
   deliveries,
   keywordCategories,
@@ -27,6 +28,7 @@ import {
 } from '../settings/secrets';
 import type { NewsCategory } from '../rss/categories';
 import {
+  AlertRuleSourceOwnerError,
   KeywordCategoryConflictError,
   KeywordCategoryOwnerError,
   TopicSetOwnerError,
@@ -105,7 +107,11 @@ function toRecipient(row: RecipientRow, encryptionKey: string): RecipientRecord 
   };
 }
 
-function toAlertRule(row: AlertRuleRow, keywordCategoryIds: string[] = []): AlertRuleRecord {
+function toAlertRule(
+  row: AlertRuleRow,
+  keywordCategoryIds: string[] = [],
+  sourceIds: string[] = [],
+): AlertRuleRecord {
   return {
     id: row.id,
     ownerUserId: row.ownerUserId,
@@ -116,6 +122,7 @@ function toAlertRule(row: AlertRuleRow, keywordCategoryIds: string[] = []): Aler
     topicSetId: row.topicSetId,
     topics: TOPIC_CATEGORIES.filter((topic) => row.topics.includes(topic)),
     keywordCategoryIds,
+    sourceIds,
     channels: row.channels.filter(
       (channel): channel is 'email' | 'whatsapp' => channel === 'email' || channel === 'whatsapp',
     ),
@@ -629,11 +636,56 @@ export class PostgresRecipientRepository
       ids.push(link.keywordCategoryId);
       idsByRule.set(link.alertRuleId, ids);
     }
-    return rows.map((row) => toAlertRule(row, idsByRule.get(row.id) ?? []));
+    const sourceLinks = await this.db
+      .select({
+        alertRuleId: alertRuleSources.alertRuleId,
+        sourceId: alertRuleSources.sourceId,
+      })
+      .from(alertRuleSources)
+      .innerJoin(alertRules, eq(alertRuleSources.alertRuleId, alertRules.id))
+      .innerJoin(sources, eq(alertRuleSources.sourceId, sources.id))
+      .where(
+        and(
+          inArray(
+            alertRuleSources.alertRuleId,
+            rows.map((row) => row.id),
+          ),
+          eq(sources.ownerUserId, alertRules.ownerUserId),
+        ),
+      );
+    const sourceIdsByRule = new Map<string, string[]>();
+    for (const link of sourceLinks) {
+      const ids = sourceIdsByRule.get(link.alertRuleId) ?? [];
+      ids.push(link.sourceId);
+      sourceIdsByRule.set(link.alertRuleId, ids);
+    }
+    return rows.map((row) =>
+      toAlertRule(row, idsByRule.get(row.id) ?? [], sourceIdsByRule.get(row.id) ?? []),
+    );
+  }
+
+  async validateSourceIds(sourceIds: string[], ownerUserId: string): Promise<void> {
+    if (!sourceIds.length) return;
+    const owned = await this.db
+      .select({ id: sources.id })
+      .from(sources)
+      .where(and(eq(sources.ownerUserId, ownerUserId), inArray(sources.id, sourceIds)));
+    if (owned.length !== new Set(sourceIds).size) throw new AlertRuleSourceOwnerError();
+  }
+
+  async isSourceReferenced(sourceId: string, ownerUserId: string): Promise<boolean> {
+    const references = await this.db
+      .select({ id: alertRuleSources.alertRuleId })
+      .from(alertRuleSources)
+      .innerJoin(sources, eq(alertRuleSources.sourceId, sources.id))
+      .where(and(eq(alertRuleSources.sourceId, sourceId), eq(sources.ownerUserId, ownerUserId)))
+      .limit(1);
+    return references.length > 0;
   }
 
   async createAlertRule(input: AlertRuleInput, ownerUserId: string): Promise<AlertRuleRecord> {
     const keywordCategoryIds = input.keywordCategoryIds ?? [];
+    const sourceIds = input.sourceIds ?? [];
     const topicSetId = input.topicSetId ?? null;
     return this.db.transaction(async (tx) => {
       if (keywordCategoryIds.length) {
@@ -649,6 +701,13 @@ export class PostgresRecipientRepository
         if (owned.length !== new Set(keywordCategoryIds).size) {
           throw new KeywordCategoryOwnerError();
         }
+      }
+      if (sourceIds.length) {
+        const owned = await tx
+          .select({ id: sources.id })
+          .from(sources)
+          .where(and(eq(sources.ownerUserId, ownerUserId), inArray(sources.id, sourceIds)));
+        if (owned.length !== new Set(sourceIds).size) throw new AlertRuleSourceOwnerError();
       }
       if (topicSetId) {
         const ownedTopicSet = await tx
@@ -683,7 +742,12 @@ export class PostgresRecipientRepository
           })),
         );
       }
-      return toAlertRule(row, [...keywordCategoryIds]);
+      if (sourceIds.length) {
+        await tx
+          .insert(alertRuleSources)
+          .values(sourceIds.map((sourceId) => ({ alertRuleId: row.id, sourceId })));
+      }
+      return toAlertRule(row, [...keywordCategoryIds], [...sourceIds]);
     });
   }
 
@@ -709,6 +773,11 @@ export class PostgresRecipientRepository
         )
         .limit(1);
       if (!current[0]) return null;
+      const currentSources = await tx
+        .select({ sourceId: alertRuleSources.sourceId })
+        .from(alertRuleSources)
+        .where(eq(alertRuleSources.alertRuleId, id));
+      const sourceIds = input.sourceIds ?? currentSources.map((link) => link.sourceId);
       const topicSetId = input.topicSetId === undefined ? current[0].topicSetId : input.topicSetId;
       if (keywordCategoryIds.length) {
         const owned = await tx
@@ -723,6 +792,15 @@ export class PostgresRecipientRepository
         if (owned.length !== new Set(keywordCategoryIds).size) {
           throw new KeywordCategoryOwnerError();
         }
+      }
+      if (sourceIds.length) {
+        const owned = await tx
+          .select({ id: sources.id })
+          .from(sources)
+          .where(
+            and(eq(sources.ownerUserId, current[0].ownerUserId), inArray(sources.id, sourceIds)),
+          );
+        if (owned.length !== new Set(sourceIds).size) throw new AlertRuleSourceOwnerError();
       }
       if (topicSetId) {
         const ownedTopicSet = await tx
@@ -767,7 +845,15 @@ export class PostgresRecipientRepository
           })),
         );
       }
-      return toAlertRule(row, [...keywordCategoryIds]);
+      if (input.sourceIds !== undefined) {
+        await tx.delete(alertRuleSources).where(eq(alertRuleSources.alertRuleId, id));
+        if (sourceIds.length) {
+          await tx
+            .insert(alertRuleSources)
+            .values(sourceIds.map((sourceId) => ({ alertRuleId: id, sourceId })));
+        }
+      }
+      return toAlertRule(row, [...keywordCategoryIds], sourceIds);
     });
   }
 
@@ -806,6 +892,7 @@ export class PostgresRecipientRepository
     categories: NewsCategory[];
     keywordCategories: KeywordCategoryRecord[];
     keywordCategoryItemCategories: NewsCategory[];
+    sourceIds: string[];
     limit: number;
   }): Promise<PreviewNewsRecord[]> {
     const keywordMatches = options.keywordCategories.flatMap((category) =>
@@ -832,6 +919,7 @@ export class PostgresRecipientRepository
     const conditions = [
       isNull(newsItems.duplicateOf),
       or(...matchConditions)!,
+      ...(options.sourceIds.length ? [inArray(newsItems.sourceId, options.sourceIds)] : []),
       ...(options.importantOnly ? [eq(newsItems.important, true)] : []),
       ...(options.since
         ? [

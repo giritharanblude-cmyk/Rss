@@ -30,6 +30,13 @@ export class TopicSetOwnerError extends Error {
   }
 }
 
+export class AlertRuleSourceOwnerError extends Error {
+  constructor() {
+    super('Choose sources that belong to your account.');
+    this.name = 'AlertRuleSourceOwnerError';
+  }
+}
+
 export class KeywordCategoryConflictError extends Error {
   constructor() {
     super('A category with this name already exists.');
@@ -57,8 +64,12 @@ export type RecipientRecord = RecipientInput & {
 
 export const accountDeliveryRecipientNote = 'Manual delivery to account owner';
 
-export type AlertRuleRecord = Omit<AlertRuleInput, 'keywordCategoryIds' | 'topicSetId'> & {
+export type AlertRuleRecord = Omit<
+  AlertRuleInput,
+  'keywordCategoryIds' | 'sourceIds' | 'topicSetId'
+> & {
   keywordCategoryIds: string[];
+  sourceIds: string[];
   topicSetId: string | null;
   id: string;
   ownerUserId: string;
@@ -133,6 +144,8 @@ export type RecipientRepository = {
 
 export type AlertRuleRepository = {
   listAlertRules(ownerUserId?: string): Promise<AlertRuleRecord[]>;
+  validateSourceIds(sourceIds: string[], ownerUserId: string): Promise<void>;
+  isSourceReferenced(sourceId: string, ownerUserId: string): Promise<boolean>;
   createAlertRule(input: AlertRuleInput, ownerUserId: string): Promise<AlertRuleRecord>;
   updateAlertRule(
     id: string,
@@ -151,6 +164,7 @@ export type AlertPreviewRepository = {
     categories: NewsCategory[];
     keywordCategories: KeywordCategoryRecord[];
     keywordCategoryItemCategories: NewsCategory[];
+    sourceIds: string[];
     limit: number;
   }): Promise<PreviewNewsRecord[]>;
 };

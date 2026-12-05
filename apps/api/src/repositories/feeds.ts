@@ -55,6 +55,13 @@ export type SourceRepository = {
   listDueSources(now: Date): Promise<SourceRecord[]>;
 };
 
+export class SourceReferencedError extends Error {
+  constructor() {
+    super('Source is referenced by an alert rule.');
+    this.name = 'SourceReferencedError';
+  }
+}
+
 export type NewsRepository = {
   findDedupeCandidates(linkNormalized: string, since: Date): Promise<NewsRecord[]>;
   createNewsItem(news: NewNews): Promise<NewsRecord>;

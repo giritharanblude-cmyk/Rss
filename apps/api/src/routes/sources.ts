@@ -12,7 +12,12 @@ import type { AuthService } from '../auth/service';
 import type { FeedTestQueue } from '../rss/background';
 import { FeedDiscoveryError, type FeedService } from '../rss/service';
 import { SafeFetchError, validateSafeUrl } from '../rss/safe-fetch';
-import type { SourceRepository, SourceRecord } from '../repositories/feeds';
+import {
+  SourceReferencedError,
+  type SourceRepository,
+  type SourceRecord,
+} from '../repositories/feeds';
+import type { AlertRuleRepository } from '../repositories/recipients';
 import { ForbiddenError, HttpError } from '../errors';
 import { parseBody, readUser } from './auth';
 import { paginate } from './pagination';
@@ -23,6 +28,7 @@ export type SourceRouteOptions = {
   auth: AuthService;
   jwtSecret: string;
   sources: SourceRepository;
+  rules: AlertRuleRepository;
   tests: FeedTestQueue;
   discovery: FeedService;
 };
@@ -86,11 +92,7 @@ export function registerSourceRoutes(app: FastifyInstance, options: SourceRouteO
     if (!params.success) throw new HttpError(400, 'Check the source id and try again.');
     const updates = parseBody(sourceUpdateSchema, request.body);
     await validateSourceUrls(updates);
-    const source = await options.sources.updateSource(
-      params.data.id,
-      updates,
-      user.id,
-    );
+    const source = await options.sources.updateSource(params.data.id, updates, user.id);
     if (!source) throw new HttpError(404, 'That source was not found.');
     return reply.send({ source: toSourceResponse(source) });
   });
@@ -99,13 +101,18 @@ export function registerSourceRoutes(app: FastifyInstance, options: SourceRouteO
     const user = await readUser(request, options.auth, options.jwtSecret);
     const params = uuidParamsSchema.safeParse(request.params);
     if (!params.success) throw new HttpError(400, 'Check the source id and try again.');
-    if (
-      !(await options.sources.deleteSource(
-        params.data.id,
-        user.id,
-      ))
-    ) {
-      throw new HttpError(404, 'That source was not found.');
+    if (await options.rules.isSourceReferenced(params.data.id, user.id)) {
+      throw new HttpError(409, 'Remove this source from all alert rules before deleting it.');
+    }
+    try {
+      if (!(await options.sources.deleteSource(params.data.id, user.id))) {
+        throw new HttpError(404, 'That source was not found.');
+      }
+    } catch (error) {
+      if (error instanceof SourceReferencedError) {
+        throw new HttpError(409, 'Remove this source from all alert rules before deleting it.');
+      }
+      throw error;
     }
     return reply.code(204).send();
   });

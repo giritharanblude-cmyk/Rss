@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import type { AlertRuleInput } from '@healthcare/shared';
 import type { Database } from './db/client';
+import { alertRuleSources } from './db/schema';
 import { PostgresRecipientRepository } from './repositories/postgres-recipients';
 
 const ownerUserId = '00000000-0000-4000-8000-000000000001';
@@ -26,10 +27,13 @@ describe('Postgres alert-rule ownership', () => {
     };
     const transaction = {
       select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: async () => [currentRule],
-          }),
+        from: (table: unknown) => ({
+          where: () =>
+            table === alertRuleSources
+              ? Promise.resolve([])
+              : {
+                  limit: async () => [currentRule],
+                },
         }),
       }),
       update: () => ({
