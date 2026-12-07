@@ -181,13 +181,14 @@ async function createConsentingRecipient(
   name: string,
   suffix: string,
   channel: 'email' | 'whatsapp' | 'both',
+  topics: AlertRuleInput['topics'] = [],
 ) {
   const recipient = await context.recipients.createRecipient(
     {
       name,
       email: `no-news-${suffix}@example.test`,
       whatsappE164: `+155500000${suffix.padStart(2, '0')}`,
-      topics: [],
+      topics,
       channel,
     },
     suffix.repeat(64),
@@ -883,8 +884,19 @@ describe('delivery pipeline', () => {
     expect(itemIds).not.toContain('00000000-0000-4000-8000-000000000124');
   });
 
-  it('does not include Uncategorized items for a topic-restricted digest', async () => {
+  it('uses rule topics and ignores recipient topics for a topic-restricted digest', async () => {
     const { recipient, item: categorizedItem } = await setupEmailDelivery();
+    await context.recipients.updateRecipient(
+      recipient.id,
+      {
+        name: recipient.name,
+        whatsappE164: recipient.whatsappE164,
+        email: recipient.email,
+        topics: ['Drugs and approvals'],
+        channel: recipient.channel,
+      },
+      context.master.id,
+    );
     const uncategorizedItem = await createNewsForOwner(
       context.master.id,
       '00000000-0000-4000-8000-000000000129',
@@ -912,6 +924,41 @@ describe('delivery pipeline', () => {
     expect(preview.groups[0]?.recipientId).toBe(recipient.id);
     expect(itemIds).toContain(categorizedItem.id);
     expect(itemIds).not.toContain(uncategorizedItem.id);
+    expect(
+      (await context.recipients.findRecipient(recipient.id, context.master.id))?.topics,
+    ).toEqual(['Drugs and approvals']);
+  });
+
+  it('keeps recipient topics filtering instant previews', async () => {
+    const { recipient } = await setupEmailDelivery();
+    await createNewsForOwner(
+      context.master.id,
+      '00000000-0000-4000-8000-000000000133',
+      'Drugs and approvals',
+    );
+    const rule = await context.recipients.createAlertRule(
+      {
+        kind: 'instant',
+        daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        timeLocal: '00:00',
+        timezone: 'UTC',
+        topics: ['Drugs and approvals'],
+        channels: ['email'],
+        active: true,
+        sendNoNews: false,
+      },
+      context.master.id,
+    );
+
+    const preview = await new AlertPreviewService(
+      context.recipients,
+      context.recipients,
+      context.recipients,
+      context.clock.now,
+    ).build({ kind: 'instant', ruleId: rule.id, limit: 10 }, context.master.id);
+
+    expect(recipient.topics).toEqual(['Outbreaks and public health']);
+    expect(preview.itemCount).toBe(0);
   });
 
   it('uses the owner keyword category to include only matching items in a digest', async () => {
@@ -1223,12 +1270,14 @@ describe('delivery pipeline', () => {
       'Master both',
       '1',
       'both',
+      ['Hospitals and industry'],
     );
     const masterEmail = await createConsentingRecipient(
       context.master.id,
       'Master email',
       '2',
       'email',
+      ['Hospitals and industry'],
     );
     const memberBoth = await createConsentingRecipient(member.id, 'Member both', '3', 'both');
     const masterRule = await createDailyDigestRule(context.master.id, true, true, {
@@ -1359,7 +1408,25 @@ describe('delivery pipeline', () => {
   });
 
   it("catches up each owner's rule only for that owner's recipients", async () => {
-    const { recipient: masterRecipient } = await setupEmailDelivery();
+    const { recipient: masterRecipient, item: masterItem } = await setupEmailDelivery();
+    const secondMasterRecipient = await context.recipients.createRecipient(
+      {
+        name: 'Second master recipient',
+        whatsappE164: null,
+        email: 'second-master-recipient@example.test',
+        topics: ['Drugs and approvals'],
+        channel: 'email',
+      },
+      'd'.repeat(64),
+      context.master.id,
+    );
+    await context.recipients.setConsent(
+      secondMasterRecipient.id,
+      'granted',
+      context.clock.now(),
+      'Agreed',
+      context.master.id,
+    );
     const member = await seedMember(context.users, {
       name: 'Mina',
       email: 'mina@example.test',
@@ -1383,9 +1450,17 @@ describe('delivery pipeline', () => {
       'Agreed',
       member.id,
     );
-    await createNewsForOwner(member.id, '00000000-0000-4000-8000-000000000127');
+    const memberItem = await createNewsForOwner(member.id, '00000000-0000-4000-8000-000000000127');
     const masterRule = await createDailyDigestRule(context.master.id);
     const memberRule = await createDailyDigestRule(member.id);
+    await context.feeds.addNewsForTest(
+      { ...masterItem, publishedAt: masterRule.createdAt },
+      masterRule.createdAt,
+    );
+    await context.feeds.addNewsForTest(
+      { ...memberItem, publishedAt: memberRule.createdAt },
+      memberRule.createdAt,
+    );
     const baseTime = new Date(
       Math.max(
         context.clock.now().getTime(),
@@ -1396,20 +1471,28 @@ describe('delivery pipeline', () => {
     const occurrence = nextUtcMidnightAfter(baseTime);
     advanceClockTo(new Date(occurrence.getTime() + 60_000));
 
-    expect(await context.deliveryService.scheduleDigests()).toBe(2);
+    expect(await context.deliveryService.scheduleDigests()).toBe(3);
     const deliveries = (await context.deliveries.list({ page: 1, pageSize: 10 })).items;
-    expect(deliveries).toHaveLength(2);
+    expect(deliveries).toHaveLength(3);
     expect(deliveries).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           ownerUserId: context.master.id,
           recipientId: masterRecipient.id,
           subjectOrRef: expect.stringContaining(`digest:${masterRule.id}:`),
+          newsItemIds: [masterItem.id],
+        }),
+        expect.objectContaining({
+          ownerUserId: context.master.id,
+          recipientId: secondMasterRecipient.id,
+          subjectOrRef: expect.stringContaining(`digest:${masterRule.id}:`),
+          newsItemIds: [masterItem.id],
         }),
         expect.objectContaining({
           ownerUserId: member.id,
           recipientId: memberRecipient.id,
           subjectOrRef: expect.stringContaining(`digest:${memberRule.id}:`),
+          newsItemIds: [memberItem.id],
         }),
       ]),
     );

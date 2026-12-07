@@ -2,16 +2,13 @@ import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate } from 'react-router-dom';
 import {
-  TOPIC_CATEGORIES,
   maskEmail,
   maskPhone,
   recipientInputSchema,
   type Recipient,
   type RecipientInput,
-  type TopicSet,
 } from '@healthcare/shared';
 import { api, ApiError } from '../api/client';
-import { listTopicSets } from '../api/topic-sets';
 import { AppHeader } from '../components/AppHeader';
 import { LoadingState } from '../components/LoadingState';
 import { Toast } from '../components/Toast';
@@ -34,17 +31,14 @@ function messageOf(error: unknown): string {
 
 function RecipientForm({
   initial,
-  topicSets,
   onSave,
   onCancel,
 }: {
   initial: RecipientInput;
-  topicSets: TopicSet[];
   onSave: (value: RecipientInput) => Promise<void>;
   onCancel: () => void;
 }) {
   const [values, setValues] = useState(initial);
-  const [selectedTopicSetId, setSelectedTopicSetId] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -69,20 +63,6 @@ function RecipientForm({
     } finally {
       setBusy(false);
     }
-  }
-
-  function toggleTopic(topic: RecipientInput['topics'][number]) {
-    setValues({
-      ...values,
-      topics: values.topics.includes(topic)
-        ? values.topics.filter((value) => value !== topic)
-        : [...values.topics, topic],
-    });
-  }
-
-  function applyTopicSet() {
-    const topicSet = topicSets.find((set) => set.id === selectedTopicSetId);
-    if (topicSet) setValues({ ...values, topics: [...topicSet.categoryKeys] });
   }
 
   return (
@@ -132,35 +112,6 @@ function RecipientForm({
         <option value="email">Email</option>
         <option value="both">Both</option>
       </select>
-      <fieldset className="topic-options">
-        <legend>Topics they want</legend>
-        <label htmlFor="recipient-topic-set">Use a topic set</label>
-        <select
-          id="recipient-topic-set"
-          value={selectedTopicSetId}
-          onChange={(event) => setSelectedTopicSetId(event.target.value)}
-        >
-          <option value="">Choose a topic set</option>
-          {topicSets.map((topicSet) => (
-            <option key={topicSet.id} value={topicSet.id}>
-              {topicSet.name}
-            </option>
-          ))}
-        </select>
-        <button type="button" disabled={!selectedTopicSetId} onClick={applyTopicSet}>
-          Use this set
-        </button>
-        {TOPIC_CATEGORIES.map((topic) => (
-          <label className="check-option" key={topic}>
-            <input
-              type="checkbox"
-              checked={values.topics.includes(topic)}
-              onChange={() => toggleTopic(topic)}
-            />
-            {topic}
-          </label>
-        ))}
-      </fieldset>
       <div className="source-form-actions">
         <button type="submit" disabled={busy}>
           {busy ? 'Saving…' : 'Save recipient'}
@@ -188,12 +139,6 @@ export function RecipientsPage() {
     queryKey: ['recipients', search, page],
     queryFn: () => api.recipients(search, { page, pageSize }),
     retry: false,
-  });
-  const topicSets = useQuery({
-    queryKey: ['topic-sets', me.data?.user.id],
-    queryFn: listTopicSets,
-    retry: false,
-    enabled: Boolean(me.data),
   });
   const refresh = () => client.invalidateQueries({ queryKey: ['recipients'] });
   const create = useMutation({ mutationFn: api.createRecipient, onSuccess: refresh });
@@ -341,7 +286,6 @@ export function RecipientsPage() {
                   }
                 : blankRecipient
             }
-            topicSets={topicSets.data ?? []}
             onSave={save}
             onCancel={() => {
               setAdding(false);

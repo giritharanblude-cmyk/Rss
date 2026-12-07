@@ -149,57 +149,49 @@ describe('Phase 4 pages', () => {
     expect(calls).not.toContain('/api/topic-sets');
   });
 
-  it("applies a topic set to a recipient's topics", async () => {
+  it('preserves saved recipient topics on edit without an editable Topics control', async () => {
     const member = { ...user, name: 'Mina', role: 'member' };
-    const memberSet = {
-      id: '00000000-0000-4000-8000-000000000022',
-      name: 'Hospital updates',
-      categoryKeys: ['Hospitals and industry', 'Drugs and approvals'],
-      keywordCategoryIds: [],
-      createdAt: '2026-11-04T08:00:00.000Z',
-      updatedAt: '2026-11-04T08:00:00.000Z',
-    };
-    let createdRecipient: Record<string, unknown> | null = null;
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const path = String(input);
-        if (path === '/api/auth/me') return jsonResponse(200, { user: member });
-        if (path === '/api/topic-sets') return jsonResponse(200, { topicSets: [memberSet] });
-        if (path.startsWith('/api/recipients') && init?.method === 'POST') {
-          createdRecipient = JSON.parse(String(init.body)) as Record<string, unknown>;
-          return jsonResponse(201, { recipient });
-        }
-        if (path.startsWith('/api/recipients')) {
-          return jsonResponse(200, { recipients: [], page: 1, pageSize: 25, total: 0 });
-        }
-        return jsonResponse(204, {});
-      }),
-    );
+    const storedRecipient = { ...recipient, channel: 'email' };
+    let updatedRecipient: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === '/api/auth/me') return jsonResponse(200, { user: member });
+      if (path === `/api/recipients/${recipient.id}` && init?.method === 'PATCH') {
+        updatedRecipient = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return jsonResponse(200, { recipient: storedRecipient });
+      }
+      if (path.startsWith('/api/recipients')) {
+        return jsonResponse(200, {
+          recipients: [storedRecipient],
+          page: 1,
+          pageSize: 25,
+          total: 1,
+        });
+      }
+      return jsonResponse(204, {});
+    });
+    vi.stubGlobal('fetch', fetchMock);
 
     render(<App />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Add recipient' }));
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Mina contact' } });
+    expect(
+      await screen.findByText('Topics: Outbreaks and public health · Channel: email'),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(screen.queryByText('Topics they want')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Use a topic set')).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Email id'), {
-      target: { value: 'contact@example.test' },
+      target: { value: 'asha@example.test' },
     });
-    fireEvent.change(screen.getByLabelText('Use a topic set'), {
-      target: { value: memberSet.id },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Use this set' }));
-
-    expect(screen.getByLabelText('Hospitals and industry')).toBeChecked();
-    expect(screen.getByLabelText('Drugs and approvals')).toBeChecked();
-    expect(screen.getByLabelText('Outbreaks and public health')).not.toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: 'Save recipient' }));
 
     await waitFor(() =>
-      expect(createdRecipient).toMatchObject({
-        name: 'Mina contact',
-        topics: ['Hospitals and industry', 'Drugs and approvals'],
+      expect(updatedRecipient).toMatchObject({
+        name: 'Asha',
+        topics: ['Outbreaks and public health'],
       }),
     );
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === '/api/topic-sets')).toBe(false);
   });
 
   it('lets members add and manage their recipients', async () => {
