@@ -5,6 +5,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -12,6 +13,7 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import { DEFAULT_DASHBOARD_THEME, type DashboardTheme } from '@healthcare/shared';
 
 export const userRole = pgEnum('user_role', ['master', 'member']);
 export const otpPurpose = pgEnum('otp_purpose', ['login', 'password_change', 'contact_change']);
@@ -36,6 +38,10 @@ export const users = pgTable(
     nameKey: text('name_key').notNull(),
     passwordHash: text('password_hash').notNull(),
     role: userRole('role').notNull().default('member'),
+    dashboardTheme: jsonb('dashboard_theme')
+      .$type<DashboardTheme>()
+      .notNull()
+      .default({ ...DEFAULT_DASHBOARD_THEME }),
     email: text('email').notNull(),
     phone: text('phone'),
     emailLookupHash: text('email_lookup_hash').notNull(),
@@ -137,6 +143,22 @@ export const newsItems = pgTable(
     index('news_items_headline_signature_idx').on(table.headlineSignature),
     index('news_items_published_at_idx').on(table.publishedAt),
     index('news_items_category_idx').on(table.category),
+  ],
+);
+
+export const favorites = pgTable(
+  'favorites',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    newsItemId: uuid('news_item_id')
+      .notNull()
+      .references(() => newsItems.id, { onDelete: 'cascade' }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.newsItemId], name: 'favorites_pkey' }),
+    index('favorites_news_item_id_idx').on(table.newsItemId),
   ],
 );
 
