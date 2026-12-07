@@ -5,6 +5,7 @@ import { AlertPreviewService } from './alerts/preview';
 import { buildEmailDigest, buildWhatsAppDigest } from './delivery/message';
 import { DeliveryService, mostRecentDigestOccurrence } from './delivery/service';
 import type { Database } from './db/client';
+import { runRetention } from './rss/background';
 import { PostgresRecipientRepository } from './repositories/postgres-recipients';
 import { PostgresSettingsRepository } from './repositories/postgres-settings';
 import { decryptSettings } from './settings/secrets';
@@ -858,6 +859,30 @@ describe('delivery pipeline', () => {
     expect(itemIds).toContain(item.id);
   });
 
+  it('excludes digest items older than 30 days when no digest has been sent', async () => {
+    const { recipient, item } = await setupEmailDelivery();
+    const rule = await createDailyDigestRule(context.master.id);
+    const oldAt = new Date(context.clock.now().getTime() - 31 * 86_400_000);
+    await context.feeds.addNewsForTest(
+      {
+        ...item,
+        id: '00000000-0000-4000-8000-000000000124',
+        headline: 'Old advisory',
+        publishedAt: oldAt,
+      },
+      oldAt,
+    );
+
+    expect(await context.recipients.lastDigestAt(recipient.id)).toBeNull();
+    const preview = await buildDigestPreview(rule.id, context.master.id);
+    const itemIds = preview.groups.flatMap((group) =>
+      group.itemsByCategory.flatMap((category) => category.items.map((entry) => entry.id)),
+    );
+
+    expect(itemIds).toContain(item.id);
+    expect(itemIds).not.toContain('00000000-0000-4000-8000-000000000124');
+  });
+
   it('does not include Uncategorized items for a topic-restricted digest', async () => {
     const { recipient, item: categorizedItem } = await setupEmailDelivery();
     const uncategorizedItem = await createNewsForOwner(
@@ -997,8 +1022,9 @@ describe('delivery pipeline', () => {
 
   it('catches up a missed digest idempotently and records successful delivery', async () => {
     const log = vi.spyOn(console, 'info').mockImplementation(() => {});
-    const { recipient } = await setupEmailDelivery();
+    const { recipient, item } = await setupEmailDelivery();
     const rule = await createDailyDigestRule(context.master.id);
+    await context.feeds.addNewsForTest({ ...item, publishedAt: rule.createdAt }, rule.createdAt);
     const baseTime = new Date(Math.max(context.clock.now().getTime(), rule.createdAt.getTime()));
     const occurrence = nextUtcMidnightAfter(baseTime);
     advanceClockTo(new Date(occurrence.getTime() + 60_000));
@@ -1102,6 +1128,82 @@ describe('delivery pipeline', () => {
       `digest catch-up: skipped, no items, ruleId=${rule.id}, occurrence=${occurrence.toISOString().slice(0, 10)}, itemCount=0`,
     );
     expect((await context.deliveries.list({ page: 1, pageSize: 10 })).items).toHaveLength(0);
+  });
+
+  it('sends a no-news notice when only items outside the 30-day window remain', async () => {
+    context = await createTestContext();
+    const recipient = await createConsentingRecipient(
+      context.master.id,
+      'Master recipient',
+      '4',
+      'email',
+    );
+    const source = await context.feeds.createSource({
+      name: 'Old news source',
+      website: 'https://old-news.example.test',
+      rssUrl: 'https://old-news.example.test/feed.xml',
+      mode: 'all',
+      topics: [],
+      region: null,
+      intervalMinutes: 60,
+      active: true,
+    });
+    const oldAt = new Date(context.clock.now().getTime() - 31 * 86_400_000);
+    await context.feeds.addNewsForTest(
+      {
+        sourceId: source.id,
+        headline: 'Old advisory',
+        category: 'Outbreaks and public health',
+        publishedAt: oldAt,
+      },
+      oldAt,
+    );
+    const rule = await createDailyDigestRule(context.master.id);
+    const [occurrence] = advanceToNextDigestOccurrences([rule]);
+    if (!occurrence) throw new Error('Expected digest occurrence.');
+
+    expect(await context.deliveryService.scheduleDigests()).toBe(1);
+    await context.deliveryService.runPending();
+
+    const deliveries = (await context.deliveries.list({ page: 1, pageSize: 10 })).items;
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]?.subjectOrRef).toContain(':no-news');
+    expect(deliveries[0]?.status).toBe('delivered');
+    expect(context.email.sent[0]?.to).toBe(recipient.email);
+    expect(context.email.sent[0]?.text).toContain(`There is no news on ${occurrence.dateKey}`);
+  });
+
+  it('leaves users, sources, recipients, and alert rules untouched by retention', async () => {
+    const { recipient } = await setupEmailDelivery();
+    const rule = await createDailyDigestRule(context.master.id);
+    const user = await context.users.findById(context.master.id);
+    const sources = await context.feeds.listSources();
+    const recipients = await context.recipients.listRecipients(undefined, context.master.id);
+    const rules = await context.recipients.listAlertRules(context.master.id);
+    const cleanupAt = new Date(context.clock.now().getTime() + 31 * 86_400_000);
+
+    const result = await runRetention(context.feeds, {
+      newsDays: 30,
+      deliveryDays: 180,
+      now: () => cleanupAt,
+    });
+
+    expect(result).toEqual({ newsDeleted: 1, deliveriesDeleted: 0 });
+    expect(await context.feeds.listNewsForTest()).toHaveLength(0);
+    expect(await context.users.findById(context.master.id)).toEqual(user);
+    expect((await context.feeds.listSources()).map((source) => source.id)).toEqual(
+      sources.map((source) => source.id),
+    );
+    expect(
+      (await context.recipients.listRecipients(undefined, context.master.id)).map(
+        (value) => value.id,
+      ),
+    ).toEqual(recipients.map((value) => value.id));
+    expect(
+      (await context.recipients.listAlertRules(context.master.id)).map((value) => value.id),
+    ).toEqual(rules.map((value) => value.id));
+    expect(await context.recipients.findRecipient(recipient.id, context.master.id)).not.toBeNull();
+    expect(rules.map((value) => value.id)).toContain(rule.id);
   });
 
   it('queues idempotent no-news notices for each owner recipient and channel, then sends after restart', async () => {
@@ -1224,8 +1326,9 @@ describe('delivery pipeline', () => {
   });
 
   it('catches up only the most recent occurrence after a long outage', async () => {
-    const { recipient } = await setupEmailDelivery();
+    const { recipient, item } = await setupEmailDelivery();
     const rule = await createDailyDigestRule(context.master.id);
+    await context.feeds.addNewsForTest({ ...item, publishedAt: rule.createdAt }, rule.createdAt);
     const baseTime = new Date(Math.max(context.clock.now().getTime(), rule.createdAt.getTime()));
     const firstOccurrence = nextUtcMidnightAfter(baseTime);
     const now = new Date(firstOccurrence.getTime() + 5 * 24 * 60 * 60 * 1000 + 60_000);

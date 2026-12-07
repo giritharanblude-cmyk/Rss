@@ -35,7 +35,7 @@ const envSchema = z.object({
   MASTER_NAME: z.string().min(1).optional(),
   MASTER_EMAIL: z.string().email().optional(),
   MASTER_PASSWORD: z.string().min(8).optional(),
-  RETENTION_NEWS_DAYS: z.coerce.number().int().positive().default(90),
+  RETENTION_NEWS_DAYS: z.coerce.number().int().positive().default(30),
   RETENTION_DELIVERIES_DAYS: z.coerce.number().int().positive().default(180),
   DASHBOARD_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
   DASHBOARD_POLL_INTERVAL_HIDDEN_MS: z.coerce.number().int().positive().default(10000),
