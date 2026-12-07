@@ -1,7 +1,31 @@
-import { and, count, desc, eq, gte, ilike, isNull, lt, max, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  ilike,
+  isNull,
+  lt,
+  max,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
+import type { DashboardTheme } from '@healthcare/shared';
 import type { Database } from '../db/client';
-import { connectionStatus, deliveries, newsItems, recipients, sources } from '../db/schema';
+import {
+  connectionStatus,
+  deliveries,
+  favorites,
+  newsItems,
+  recipients,
+  sources,
+  users,
+} from '../db/schema';
 import type {
+  DashboardActivityFilters,
   DashboardNewsItem,
   DashboardRepository,
   DashboardSummary,
@@ -47,7 +71,7 @@ export class PostgresDashboardRepository implements DashboardRepository {
   async getSummary(
     todayStart: Date,
     latestLimit: number,
-    ownerUserId?: string,
+    ownerUserId: string,
   ): Promise<DashboardSummary> {
     const activityStart = new Date(todayStart);
     activityStart.setUTCDate(activityStart.getUTCDate() - 6);
@@ -57,18 +81,20 @@ export class PostgresDashboardRepository implements DashboardRepository {
       coalesce(${newsItems.publishedAt}, ${newsItems.fetchedAt}) AT TIME ZONE 'Asia/Kolkata',
       'YYYY-MM-DD'
     )`;
+    const collectedAt = sql`coalesce(${newsItems.publishedAt}, ${newsItems.fetchedAt})`;
     const deliveryDate = sql<string>`to_char(
       ${deliveries.queuedAt} AT TIME ZONE 'Asia/Kolkata',
       'YYYY-MM-DD'
     )`;
-    const ownerSource = ownerUserId ? eq(sources.ownerUserId, ownerUserId) : undefined;
+    const ownerSource = eq(sources.ownerUserId, ownerUserId);
     const ownerRecipient = and(
       sql`${recipients.id} <> ${recipients.ownerUserId}`,
-      ...(ownerUserId ? [eq(recipients.ownerUserId, ownerUserId)] : []),
+      eq(recipients.ownerUserId, ownerUserId),
     );
-    const ownerDelivery = ownerUserId ? eq(deliveries.ownerUserId, ownerUserId) : undefined;
+    const ownerDelivery = eq(deliveries.ownerUserId, ownerUserId);
     const [
       itemCount,
+      favoritesCount,
       sourceCount,
       recipientCount,
       deliveryCount,
@@ -79,6 +105,7 @@ export class PostgresDashboardRepository implements DashboardRepository {
       statuses,
       itemDays,
       deliveryDays,
+      topSources,
     ] = await Promise.all([
       this.db
         .select({ value: count() })
@@ -87,42 +114,34 @@ export class PostgresDashboardRepository implements DashboardRepository {
         .where(
           and(
             isNull(newsItems.duplicateOf),
-            ...(ownerSource ? [ownerSource] : []),
-            or(
-              gte(newsItems.publishedAt, todayStart),
-              and(isNull(newsItems.publishedAt), gte(newsItems.fetchedAt, todayStart)),
-            ),
+            ownerSource,
+            gte(collectedAt, todayStart),
+            lt(collectedAt, dayAfterToday),
           ),
         ),
+      this.db.select({ value: count() }).from(favorites).where(eq(favorites.userId, ownerUserId)),
       this.db
         .select({ value: count() })
         .from(sources)
-        .where(and(eq(sources.active, true), ...(ownerSource ? [ownerSource] : []))),
-      this.db
-        .select({ value: count() })
-        .from(recipients)
-        .where(ownerRecipient),
+        .where(and(eq(sources.active, true), ownerSource)),
+      this.db.select({ value: count() }).from(recipients).where(ownerRecipient),
       this.db
         .select({ value: count() })
         .from(deliveries)
-        .where(
-          and(gte(deliveries.queuedAt, todayStart), ...(ownerDelivery ? [ownerDelivery] : [])),
-        ),
+        .where(and(gte(deliveries.queuedAt, todayStart), ownerDelivery)),
       this.db
         .select({ value: count() })
         .from(deliveries)
-        .where(and(eq(deliveries.status, 'failed'), ...(ownerDelivery ? [ownerDelivery] : []))),
+        .where(and(eq(deliveries.status, 'failed'), ownerDelivery)),
       this.db
         .select({ value: count() })
         .from(deliveries)
-        .where(and(eq(deliveries.status, 'delivered'), ...(ownerDelivery ? [ownerDelivery] : []))),
+        .where(and(eq(deliveries.status, 'delivered'), ownerDelivery)),
       this.db
         .select({ item: newsItems, sourceName: sources.name })
         .from(newsItems)
         .innerJoin(sources, eq(newsItems.sourceId, sources.id))
-        .where(
-          and(isNull(newsItems.duplicateOf), ...(ownerSource ? [ownerSource] : [])),
-        )
+        .where(and(isNull(newsItems.duplicateOf), ownerSource))
         .orderBy(
           sql`coalesce(${newsItems.publishedAt}, ${newsItems.fetchedAt}) desc`,
           desc(newsItems.id),
@@ -142,7 +161,7 @@ export class PostgresDashboardRepository implements DashboardRepository {
         .where(
           and(
             isNull(newsItems.duplicateOf),
-            ...(ownerSource ? [ownerSource] : []),
+            ownerSource,
             or(
               and(
                 gte(newsItems.publishedAt, activityStart),
@@ -164,10 +183,18 @@ export class PostgresDashboardRepository implements DashboardRepository {
           and(
             gte(deliveries.queuedAt, activityStart),
             lt(deliveries.queuedAt, dayAfterToday),
-            ...(ownerDelivery ? [ownerDelivery] : []),
+            ownerDelivery,
           ),
         )
         .groupBy(deliveryDate),
+      this.db
+        .select({ sourceId: sources.id, sourceName: sources.name, items: count(newsItems.id) })
+        .from(sources)
+        .leftJoin(newsItems, and(eq(newsItems.sourceId, sources.id), isNull(newsItems.duplicateOf)))
+        .where(ownerSource)
+        .groupBy(sources.id, sources.name)
+        .orderBy(desc(count(newsItems.id)), asc(sources.name))
+        .limit(5),
     ]);
 
     const stateByService = new Map(statuses.map((row) => [row.service, row.state.toLowerCase()]));
@@ -185,6 +212,7 @@ export class PostgresDashboardRepository implements DashboardRepository {
     });
     return {
       itemsToday: Number(itemCount[0]?.value ?? 0),
+      favoritesCount: Number(favoritesCount[0]?.value ?? 0),
       activeSources: Number(sourceCount[0]?.value ?? 0),
       recipients: Number(recipientCount[0]?.value ?? 0),
       deliveriesToday: Number(deliveryCount[0]?.value ?? 0),
@@ -195,12 +223,121 @@ export class PostgresDashboardRepository implements DashboardRepository {
         failed: Number(failedCount[0]?.value ?? 0),
       },
       latestItems: latestRows.map((row) => toDashboardItem(row.item, row.sourceName)),
+      topSources: topSources.map((row) => ({
+        sourceId: row.sourceId,
+        sourceName: row.sourceName,
+        items: Number(row.items),
+      })),
       lastFetchAt: latestFetch[0]?.value ?? null,
       connections: {
         whatsapp: stateByService.get('whatsapp') === 'connected',
         email: stateByService.get('email') === 'working',
       },
     };
+  }
+
+  async listActivityNews(
+    filters: DashboardActivityFilters,
+  ): Promise<{ items: DashboardNewsItem[]; total: number }> {
+    const itemDate = sql`coalesce(${newsItems.publishedAt}, ${newsItems.fetchedAt})`;
+    const where = and(
+      isNull(newsItems.duplicateOf),
+      eq(sources.ownerUserId, filters.ownerUserId),
+      gte(itemDate, filters.from),
+      lt(itemDate, filters.toExclusive),
+    );
+    const orderBy =
+      filters.sort === 'category'
+        ? [asc(newsItems.category), desc(itemDate), desc(newsItems.id)]
+        : filters.sort === 'source'
+          ? [asc(sources.name), desc(itemDate), desc(newsItems.id)]
+          : [desc(itemDate), desc(newsItems.id)];
+    const [rows, countRows] = await Promise.all([
+      this.db
+        .select({ item: newsItems, sourceName: sources.name })
+        .from(newsItems)
+        .innerJoin(sources, eq(newsItems.sourceId, sources.id))
+        .where(where)
+        .orderBy(...orderBy)
+        .limit(filters.pageSize)
+        .offset((filters.page - 1) * filters.pageSize),
+      this.db
+        .select({ value: count() })
+        .from(newsItems)
+        .innerJoin(sources, eq(newsItems.sourceId, sources.id))
+        .where(where),
+    ]);
+    return {
+      items: rows.map((row) => toDashboardItem(row.item, row.sourceName)),
+      total: Number(countRows[0]?.value ?? 0),
+    };
+  }
+
+  async listFavorites(ownerUserId: string): Promise<DashboardNewsItem[]> {
+    const rows = await this.db
+      .select({ item: newsItems, sourceName: sources.name })
+      .from(favorites)
+      .innerJoin(newsItems, eq(favorites.newsItemId, newsItems.id))
+      .innerJoin(sources, eq(newsItems.sourceId, sources.id))
+      .where(
+        and(
+          eq(favorites.userId, ownerUserId),
+          eq(sources.ownerUserId, ownerUserId),
+          isNull(newsItems.duplicateOf),
+        ),
+      )
+      .orderBy(sql`coalesce(${newsItems.publishedAt}, ${newsItems.fetchedAt}) desc`);
+    return rows.map((row) => toDashboardItem(row.item, row.sourceName));
+  }
+
+  async addFavorite(ownerUserId: string, newsItemId: string): Promise<boolean> {
+    const ownedItem = await this.db
+      .select({ id: newsItems.id })
+      .from(newsItems)
+      .innerJoin(sources, eq(newsItems.sourceId, sources.id))
+      .where(
+        and(
+          eq(newsItems.id, newsItemId),
+          eq(sources.ownerUserId, ownerUserId),
+          isNull(newsItems.duplicateOf),
+        ),
+      )
+      .limit(1);
+    if (!ownedItem.length) return false;
+    await this.db
+      .insert(favorites)
+      .values({ userId: ownerUserId, newsItemId })
+      .onConflictDoNothing();
+    return true;
+  }
+
+  async removeFavorite(ownerUserId: string, newsItemId: string): Promise<boolean> {
+    const rows = await this.db
+      .delete(favorites)
+      .where(and(eq(favorites.userId, ownerUserId), eq(favorites.newsItemId, newsItemId)))
+      .returning({ newsItemId: favorites.newsItemId });
+    return rows.length === 1;
+  }
+
+  async getDashboardTheme(ownerUserId: string): Promise<DashboardTheme | null> {
+    const rows = await this.db
+      .select({ theme: users.dashboardTheme })
+      .from(users)
+      .where(eq(users.id, ownerUserId))
+      .limit(1);
+    return rows[0]?.theme ?? null;
+  }
+
+  async saveDashboardTheme(
+    ownerUserId: string,
+    theme: DashboardTheme,
+  ): Promise<DashboardTheme | null> {
+    const rows = await this.db
+      .update(users)
+      .set({ dashboardTheme: theme })
+      .where(eq(users.id, ownerUserId))
+      .returning({ theme: users.dashboardTheme });
+    return rows[0]?.theme ?? null;
   }
 
   async listNews(filters: NewsFeedFilters): Promise<{ items: DashboardNewsItem[]; total: number }> {

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import {
+  dashboardActivityQuerySchema,
+  dashboardThemeSchema,
   newsListQuerySchema,
   updateNewsImportantBodySchema,
   uuidParamsSchema,
@@ -9,6 +11,7 @@ import type { AuthService } from '../auth/service';
 import type { DashboardNewsItem, DashboardRepository } from '../repositories/dashboard';
 import type { DeliveryService } from '../delivery/service';
 import { ForbiddenError, HttpError } from '../errors';
+import { buildNewsWorkbook } from '../delivery/xlsx';
 import { readUser } from './auth';
 
 export type DashboardRouteOptions = {
@@ -55,15 +58,16 @@ export function registerDashboardRoutes(
 ): void {
   app.get('/api/dashboard/live', async (request, reply) => {
     const user = await readUser(request, options.auth, options.jwtSecret);
-    const summary = await options.dashboard.getSummary(
-      todayStart(options.now()),
-      5,
-      user.role === 'master' ? undefined : user.id,
-    );
+    const [summary, theme] = await Promise.all([
+      options.dashboard.getSummary(todayStart(options.now()), 5, user.id),
+      options.dashboard.getDashboardTheme(user.id),
+    ]);
+    if (!theme) throw new HttpError(404, 'Your dashboard settings were not found.');
     const payload = {
       ...summary,
       latestItems: summary.latestItems.map(toResponseItem),
       lastFetchAt: summary.lastFetchAt?.toISOString() ?? null,
+      theme,
     };
     const etag = `"${createHash('sha256').update(JSON.stringify(payload)).digest('hex')}"`;
     reply.header('ETag', etag).header('Cache-Control', 'private, no-cache');
@@ -78,6 +82,96 @@ export function registerDashboardRoutes(
       return reply.code(304).send();
     }
     return reply.send(payload);
+  });
+
+  app.get('/api/dashboard/favorites', async (request, reply) => {
+    const user = await readUser(request, options.auth, options.jwtSecret);
+    const items = await options.dashboard.listFavorites(user.id);
+    return reply.send({ items: items.map(toResponseItem) });
+  });
+
+  app.post('/api/dashboard/favorites/:id', async (request, reply) => {
+    const user = await readUser(request, options.auth, options.jwtSecret);
+    const params = uuidParamsSchema.safeParse(request.params);
+    if (!params.success) throw new HttpError(400, 'Check the news item and try again.');
+    if (!(await options.dashboard.addFavorite(user.id, params.data.id))) {
+      throw new HttpError(404, 'That news item is not available in your dashboard.');
+    }
+    return reply.code(201).send({ saved: true });
+  });
+
+  app.delete('/api/dashboard/favorites/:id', async (request, reply) => {
+    const user = await readUser(request, options.auth, options.jwtSecret);
+    const params = uuidParamsSchema.safeParse(request.params);
+    if (!params.success) throw new HttpError(400, 'Check the news item and try again.');
+    if (!(await options.dashboard.removeFavorite(user.id, params.data.id))) {
+      throw new HttpError(404, 'That favorite was not found.');
+    }
+    return reply.code(204).send();
+  });
+
+  app.patch('/api/dashboard/theme', async (request, reply) => {
+    const user = await readUser(request, options.auth, options.jwtSecret);
+    const body = dashboardThemeSchema.safeParse(request.body);
+    if (!body.success) throw new HttpError(400, 'Check the dashboard theme colors.');
+    const theme = await options.dashboard.saveDashboardTheme(user.id, body.data);
+    if (!theme) throw new HttpError(404, 'Your dashboard settings were not found.');
+    return reply.send({ theme });
+  });
+
+  app.get('/api/dashboard/activity', async (request, reply) => {
+    const user = await readUser(request, options.auth, options.jwtSecret);
+    const query = dashboardActivityQuerySchema.safeParse(request.query);
+    if (!query.success) throw new HttpError(400, 'Check the activity date and sort order.');
+    const result = await options.dashboard.listActivityNews({
+      ownerUserId: user.id,
+      from: localDateStart(query.data.date),
+      toExclusive: localDateAfter(query.data.date),
+      sort: query.data.sort,
+      page: query.data.page,
+      pageSize: query.data.pageSize,
+    });
+    return reply.send({
+      items: result.items.map(toResponseItem),
+      date: query.data.date,
+      sort: query.data.sort,
+      page: query.data.page,
+      pageSize: query.data.pageSize,
+      total: result.total,
+    });
+  });
+
+  app.get('/api/dashboard/activity.xlsx', async (request, reply) => {
+    const user = await readUser(request, options.auth, options.jwtSecret);
+    const query = dashboardActivityQuerySchema.safeParse(request.query);
+    if (!query.success) throw new HttpError(400, 'Check the activity date and sort order.');
+    const result = await options.dashboard.listActivityNews({
+      ownerUserId: user.id,
+      from: localDateStart(query.data.date),
+      toExclusive: localDateAfter(query.data.date),
+      sort: query.data.sort,
+      page: 1,
+      pageSize: 5000,
+    });
+    const rows = [
+      ['Date', 'Headline', 'Category', 'Source', 'Link', 'Summary'],
+      ...result.items.map((item) => [
+        (item.publishedAt ?? item.fetchedAt).toISOString(),
+        item.headline,
+        item.category,
+        item.sourceName,
+        item.link,
+        item.summary,
+      ]),
+    ];
+    const workbook = buildNewsWorkbook(rows);
+    return reply
+      .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .header(
+        'Content-Disposition',
+        `attachment; filename="news-${query.data.date}-${query.data.sort}.xlsx"`,
+      )
+      .send(workbook);
   });
 
   app.get('/api/news', async (request, reply) => {

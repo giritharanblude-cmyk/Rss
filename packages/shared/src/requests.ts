@@ -25,6 +25,34 @@ const dateOnlySchema = z
   .regex(/^\d{4}-\d{2}-\d{2}$/)
   .refine(isValidDateOnly, 'Use valid calendar dates.');
 
+const dashboardColorSchema = z.string().regex(/^#[\da-fA-F]{6}$/);
+
+export const DEFAULT_DASHBOARD_THEME = {
+  background: '#f7f9fb',
+  surface: '#ffffff',
+  text: '#1f2933',
+  primary: '#2458c6',
+  accent: '#2f6fed',
+} as const;
+
+export const dashboardThemeSchema = z
+  .object({
+    background: dashboardColorSchema,
+    surface: dashboardColorSchema,
+    text: dashboardColorSchema,
+    primary: dashboardColorSchema,
+    accent: dashboardColorSchema,
+  })
+  .strict();
+export type DashboardTheme = z.infer<typeof dashboardThemeSchema>;
+
+export const dashboardActivityQuerySchema = z.object({
+  date: dateOnlySchema,
+  sort: z.enum(['date', 'category', 'source']).default('date'),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+
 export const newsListQuerySchema = z
   .object({
     category: z.enum(NEWS_CATEGORIES).optional(),

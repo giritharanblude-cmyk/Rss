@@ -119,7 +119,7 @@ function zip(entries: { name: string; contents: string }[]): Buffer {
   return Buffer.concat([...locals, centralDirectory, end]);
 }
 
-export function buildDeliveryWorkbook(rows: Cell[][]): Buffer {
+function buildWorkbook(rows: Cell[][], sheetName: string): Buffer {
   return zip([
     {
       name: '[Content_Types].xml',
@@ -133,8 +133,7 @@ export function buildDeliveryWorkbook(rows: Cell[][]): Buffer {
     },
     {
       name: 'xl/workbook.xml',
-      contents:
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Delivery Log" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      contents: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${xmlEscape(sheetName)}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
     },
     {
       name: 'xl/_rels/workbook.xml.rels',
@@ -143,4 +142,12 @@ export function buildDeliveryWorkbook(rows: Cell[][]): Buffer {
     },
     { name: 'xl/worksheets/sheet1.xml', contents: worksheetXml(rows) },
   ]);
+}
+
+export function buildDeliveryWorkbook(rows: Cell[][]): Buffer {
+  return buildWorkbook(rows, 'Delivery Log');
+}
+
+export function buildNewsWorkbook(rows: Cell[][]): Buffer {
+  return buildWorkbook(rows, 'News Items');
 }

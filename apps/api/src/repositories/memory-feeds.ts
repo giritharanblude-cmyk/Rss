@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DEFAULT_DASHBOARD_THEME, type DashboardTheme } from '@healthcare/shared';
 import type { SourceInput } from '@healthcare/shared';
 import type { FeedTestResponse } from '@healthcare/shared';
 import type {
@@ -10,6 +11,7 @@ import type {
   SourceRepository,
 } from './feeds';
 import type {
+  DashboardActivityFilters,
   DashboardNewsItem,
   DashboardRepository,
   DashboardSummary,
@@ -40,6 +42,8 @@ export class MemoryFeedRepository
 
   private readonly sources = new Map<string, SourceRecord>();
   private readonly news = new Map<string, NewsRecord>();
+  private readonly favorites = new Map<string, Set<string>>();
+  private readonly dashboardThemes = new Map<string, DashboardTheme>();
   private readonly deliveries: {
     id: string;
     ownerUserId: string;
@@ -99,7 +103,10 @@ export class MemoryFeedRepository
     const deleted = this.sources.delete(id);
     if (deleted) {
       for (const [newsId, item] of this.news) {
-        if (item.sourceId === id) this.news.delete(newsId);
+        if (item.sourceId === id) {
+          this.news.delete(newsId);
+          for (const saved of this.favorites.values()) saved.delete(newsId);
+        }
       }
     }
     return deleted;
@@ -177,6 +184,7 @@ export class MemoryFeedRepository
     for (const [id, item] of this.news) {
       if ((item.publishedAt ?? item.fetchedAt) < cutoff) {
         this.news.delete(id);
+        for (const saved of this.favorites.values()) saved.delete(id);
         deleted += 1;
       }
     }
@@ -190,10 +198,7 @@ export class MemoryFeedRepository
     return deleted;
   }
 
-  async addDeliveryForTest(
-    queuedAt: Date,
-    ownerUserId = this.defaultOwnerUserId,
-  ): Promise<void> {
+  async addDeliveryForTest(queuedAt: Date, ownerUserId = this.defaultOwnerUserId): Promise<void> {
     this.deliveries.push({
       id: randomUUID(),
       ownerUserId,
@@ -250,14 +255,14 @@ export class MemoryFeedRepository
   async getSummary(
     todayStart: Date,
     latestLimit: number,
-    ownerUserId?: string,
+    ownerUserId: string,
   ): Promise<DashboardSummary> {
     const activityStart = new Date(todayStart);
     activityStart.setUTCDate(activityStart.getUTCDate() - 6);
     const dayAfterToday = new Date(todayStart);
     dayAfterToday.setUTCDate(dayAfterToday.getUTCDate() + 1);
     const visibleSources = [...this.sources.values()].filter(
-      (source) => !ownerUserId || source.ownerUserId === ownerUserId,
+      (source) => source.ownerUserId === ownerUserId,
     );
     const sourceIds = new Set(visibleSources.map((source) => source.id));
     const activeSources = visibleSources.filter((source) => source.active).length;
@@ -269,8 +274,12 @@ export class MemoryFeedRepository
       .slice(0, latestLimit)
       .map((item) => this.toDashboardItem(item));
     const visibleDeliveries = this.deliveries.filter(
-      (delivery) => !ownerUserId || delivery.ownerUserId === ownerUserId,
+      (delivery) => delivery.ownerUserId === ownerUserId,
     );
+    const visibleNewsIds = new Set(visibleNews.map((item) => item.id));
+    const favoritesCount = [...(this.favorites.get(ownerUserId) ?? [])].filter((id) =>
+      visibleNewsIds.has(id),
+    ).length;
     const todayDeliveries = visibleDeliveries.filter((delivery) => delivery.queuedAt >= todayStart);
     const itemsByDate = new Map<string, number>();
     for (const item of visibleNews) {
@@ -301,7 +310,10 @@ export class MemoryFeedRepository
       .sort((a, b) => b.getTime() - a.getTime())[0];
 
     return {
-      itemsToday: visibleNews.filter((item) => this.sortDate(item) >= todayStart).length,
+      itemsToday: visibleNews.filter(
+        (item) => this.sortDate(item) >= todayStart && this.sortDate(item) < dayAfterToday,
+      ).length,
+      favoritesCount,
       activeSources,
       recipients: ownerUserId
         ? (this.recipientsCounts.get(ownerUserId) ?? 0)
@@ -314,9 +326,98 @@ export class MemoryFeedRepository
         failed: visibleDeliveries.filter((delivery) => delivery.status === 'failed').length,
       },
       latestItems,
+      topSources: visibleSources
+        .map((source) => ({
+          sourceId: source.id,
+          sourceName: source.name,
+          items: visibleNews.filter((item) => item.sourceId === source.id).length,
+        }))
+        .sort((a, b) => b.items - a.items || a.sourceName.localeCompare(b.sourceName))
+        .slice(0, 5),
       lastFetchAt: lastFetch ?? null,
       connections: { ...this.connections },
     };
+  }
+
+  async listActivityNews(
+    filters: DashboardActivityFilters,
+  ): Promise<{ items: DashboardNewsItem[]; total: number }> {
+    const matching = [...this.news.values()]
+      .filter((item) => !item.duplicateOf)
+      .filter((item) => this.sources.get(item.sourceId)?.ownerUserId === filters.ownerUserId)
+      .filter((item) => {
+        const date = this.sortDate(item);
+        return date >= filters.from && date < filters.toExclusive;
+      })
+      .sort((a, b) => {
+        if (filters.sort === 'category') {
+          return (
+            a.category.localeCompare(b.category) ||
+            this.sortDate(b).getTime() - this.sortDate(a).getTime() ||
+            b.id.localeCompare(a.id)
+          );
+        }
+        if (filters.sort === 'source') {
+          const sourceOrder = (this.sources.get(a.sourceId)?.name ?? '').localeCompare(
+            this.sources.get(b.sourceId)?.name ?? '',
+          );
+          return (
+            sourceOrder ||
+            this.sortDate(b).getTime() - this.sortDate(a).getTime() ||
+            b.id.localeCompare(a.id)
+          );
+        }
+        return this.sortDate(b).getTime() - this.sortDate(a).getTime() || b.id.localeCompare(a.id);
+      });
+    const start = (filters.page - 1) * filters.pageSize;
+    return {
+      items: matching
+        .slice(start, start + filters.pageSize)
+        .map((item) => this.toDashboardItem(item)),
+      total: matching.length,
+    };
+  }
+
+  async listFavorites(ownerUserId: string): Promise<DashboardNewsItem[]> {
+    return [...(this.favorites.get(ownerUserId) ?? [])]
+      .map((id) => this.news.get(id))
+      .filter((item): item is NewsRecord =>
+        Boolean(
+          item && !item.duplicateOf && this.sources.get(item.sourceId)?.ownerUserId === ownerUserId,
+        ),
+      )
+      .sort((a, b) => this.sortDate(b).getTime() - this.sortDate(a).getTime())
+      .map((item) => this.toDashboardItem(item));
+  }
+
+  async addFavorite(ownerUserId: string, newsItemId: string): Promise<boolean> {
+    const item = this.news.get(newsItemId);
+    if (!item || item.duplicateOf || this.sources.get(item.sourceId)?.ownerUserId !== ownerUserId) {
+      return false;
+    }
+    const saved = this.favorites.get(ownerUserId) ?? new Set<string>();
+    saved.add(newsItemId);
+    this.favorites.set(ownerUserId, saved);
+    return true;
+  }
+
+  async removeFavorite(ownerUserId: string, newsItemId: string): Promise<boolean> {
+    const saved = this.favorites.get(ownerUserId);
+    if (!saved?.delete(newsItemId)) return false;
+    if (!saved.size) this.favorites.delete(ownerUserId);
+    return true;
+  }
+
+  async getDashboardTheme(ownerUserId: string): Promise<DashboardTheme | null> {
+    return { ...(this.dashboardThemes.get(ownerUserId) ?? DEFAULT_DASHBOARD_THEME) };
+  }
+
+  async saveDashboardTheme(
+    ownerUserId: string,
+    theme: DashboardTheme,
+  ): Promise<DashboardTheme | null> {
+    this.dashboardThemes.set(ownerUserId, { ...theme });
+    return { ...theme };
   }
 
   async listNews(filters: NewsFeedFilters): Promise<{ items: DashboardNewsItem[]; total: number }> {

@@ -1,8 +1,10 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { DashboardTheme } from '@healthcare/shared';
 import { Navigate } from 'react-router-dom';
 import { api } from '../api/client';
 import type { DashboardNewsItem } from '../api/client';
+import { dashboardApi, type DashboardActivitySort } from '../api/dashboard';
 import { AppHeader } from '../components/AppHeader';
 import { LoadingState } from '../components/LoadingState';
 
@@ -12,7 +14,25 @@ const LazyDashboardCharts = lazy(() =>
   })),
 );
 
+const quotes = [
+  'Small, steady improvements make better care possible.',
+  'Good information helps people make better decisions.',
+  'Curiosity is a practical tool for better health.',
+  'A thoughtful question can open a useful conversation.',
+  'Clear evidence is a strong foundation for care.',
+  'Progress grows when knowledge is shared.',
+];
+
+const themeFields: { key: keyof DashboardTheme; label: string }[] = [
+  { key: 'background', label: 'Background' },
+  { key: 'surface', label: 'Cards' },
+  { key: 'text', label: 'Text' },
+  { key: 'primary', label: 'Primary' },
+  { key: 'accent', label: 'Accent' },
+];
+
 export function HomePage() {
+  const queryClient = useQueryClient();
   const { data, isLoading, isError } = useQuery({
     queryKey: ['me'],
     queryFn: api.me,
@@ -20,6 +40,17 @@ export function HomePage() {
   });
   const [online, setOnline] = useState(() => navigator.onLine);
   const [hidden, setHidden] = useState(() => document.visibilityState === 'hidden');
+  const [selectedDate, setSelectedDate] = useState<string>();
+  const [activitySort, setActivitySort] = useState<DashboardActivitySort>('date');
+  const [activityPage, setActivityPage] = useState(1);
+  const [themeDraft, setThemeDraft] = useState<DashboardTheme>({
+    background: '#f7f9fb',
+    surface: '#ffffff',
+    text: '#1f2933',
+    primary: '#2458c6',
+    accent: '#2f6fed',
+  });
+  const themeHydrated = useRef(false);
 
   useEffect(() => {
     const updateOnline = () => setOnline(navigator.onLine);
@@ -36,7 +67,7 @@ export function HomePage() {
 
   const live = useQuery({
     queryKey: ['dashboard-live'],
-    queryFn: api.dashboardLive,
+    queryFn: dashboardApi.live,
     enabled: online,
     refetchInterval: hidden ? 10_000 : 5_000,
     refetchIntervalInBackground: true,
@@ -48,6 +79,44 @@ export function HomePage() {
     enabled: online,
     retry: false,
   });
+  const favorites = useQuery({
+    queryKey: ['dashboard-favorites'],
+    queryFn: dashboardApi.favorites,
+    enabled: online,
+    retry: false,
+  });
+  const activity = useQuery({
+    queryKey: ['dashboard-activity', selectedDate, activitySort, activityPage],
+    queryFn: () => dashboardApi.activity(selectedDate ?? '', activitySort, activityPage),
+    enabled: online && Boolean(selectedDate),
+    retry: false,
+  });
+  const favoriteMutation = useMutation({
+    mutationFn: async ({ id, saved }: { id: string; saved: boolean }) => {
+      if (saved) await dashboardApi.removeFavorite(id);
+      else await dashboardApi.addFavorite(id);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['dashboard-favorites'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard-live'] }),
+      ]);
+    },
+  });
+  const themeMutation = useMutation({
+    mutationFn: (theme: DashboardTheme) => dashboardApi.saveTheme(theme),
+    onSuccess: async ({ theme }) => {
+      setThemeDraft(theme);
+      await queryClient.invalidateQueries({ queryKey: ['dashboard-live'] });
+    },
+  });
+
+  useEffect(() => {
+    if (live.data?.theme && !themeHydrated.current) {
+      setThemeDraft(live.data.theme);
+      themeHydrated.current = true;
+    }
+  }, [live.data?.theme]);
 
   if (isLoading) {
     return (
@@ -61,21 +130,44 @@ export function HomePage() {
     return <Navigate to="/login" replace />;
   }
 
+  const favoriteItems = favorites.data?.items ?? [];
+  const favoriteIds = new Set(favoriteItems.map((item) => item.id));
   const connections = new Map(
     (online && connectionStatus.isSuccess && !connectionStatus.isFetching
       ? connectionStatus.data.connections
       : []
     ).map((connection) => [connection.service, connection]),
   );
+  const dashboardStyle = {
+    '--dashboard-background': themeDraft.background,
+    '--dashboard-surface': themeDraft.surface,
+    '--dashboard-text': themeDraft.text,
+    '--dashboard-primary': themeDraft.primary,
+    '--dashboard-accent': themeDraft.accent,
+  } as CSSProperties;
+
+  function toggleFavorite(item: DashboardNewsItem) {
+    favoriteMutation.mutate({ id: item.id, saved: favoriteIds.has(item.id) });
+  }
+
+  function chooseActivityDate(date: string) {
+    setSelectedDate(date);
+    setActivityPage(1);
+  }
 
   return (
     <div className="app-frame">
       <AppHeader user={data.user} />
-      <main className="app-main dashboard-main" id="main-content" tabIndex={-1}>
+      <main
+        className="app-main dashboard-main"
+        id="main-content"
+        tabIndex={-1}
+        style={dashboardStyle}
+      >
         <div className="section-heading">
           <div>
             <h1>Dashboard</h1>
-            <p className="auth-subtitle">A live view of healthcare news collection and delivery.</p>
+            <p className="auth-subtitle">A personal view of your healthcare news.</p>
           </div>
           <span className="poll-state" role="status">
             {online
@@ -95,19 +187,22 @@ export function HomePage() {
             Connection status could not be refreshed.
           </p>
         ) : null}
+        {favoriteMutation.isError || themeMutation.isError ? (
+          <p className="banner banner-error" role="alert">
+            Your dashboard change could not be saved. Please try again.
+          </p>
+        ) : null}
         {live.data ? (
           <>
-            <section className="metric-grid" aria-label="Today at a glance">
+            <section className="dashboard-summary-grid" aria-label="Your dashboard summary">
               <Metric label="Items today" value={live.data.itemsToday} />
-              <Metric label="Active sources" value={live.data.activeSources} />
-              <Metric label="Recipients" value={live.data.recipients} />
-              <Metric label="Deliveries today" value={live.data.deliveriesToday} />
-              <Metric label="Failed deliveries" value={live.data.failedDeliveries} />
-              <Metric
-                label="Last fetch"
-                value={live.data.lastFetchAt ? formatDateTime(live.data.lastFetchAt) : 'Never'}
-              />
+              <Metric label="Favorites" value={live.data.favoritesCount ?? favoriteItems.length} />
+              <article className="dashboard-quote-card">
+                <h2>Daily quote</h2>
+                <p>{dailyQuote()}</p>
+              </article>
             </section>
+
             <section className="connection-grid" aria-label="Service connections">
               <ConnectionLight
                 label="OpenWA socket"
@@ -122,15 +217,134 @@ export function HomePage() {
                 disconnectedText={connections.has('email') ? 'Not working' : 'Not checked yet'}
               />
             </section>
-            <Suspense
-              fallback={
-                <p className="empty-state" aria-busy="true">
-                  Loading charts…
-                </p>
-              }
-            >
-              <LazyDashboardCharts data={live.data} />
-            </Suspense>
+
+            <div className="dashboard-content-grid">
+              <Suspense
+                fallback={
+                  <p className="empty-state" aria-busy="true">
+                    Loading activity…
+                  </p>
+                }
+              >
+                <LazyDashboardCharts
+                  data={live.data}
+                  selectedDate={selectedDate}
+                  onSelectDate={chooseActivityDate}
+                  primaryColor={themeDraft.primary}
+                />
+              </Suspense>
+              <section className="dashboard-panel" aria-labelledby="top-sources-heading">
+                <h2 id="top-sources-heading">Top sources</h2>
+                {live.data.topSources?.length ? (
+                  <ol className="dashboard-source-list">
+                    {live.data.topSources.map((source) => (
+                      <li key={source.sourceId}>
+                        <span>{source.sourceName}</span>
+                        <strong>{source.items}</strong>
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="empty-state">No source items yet.</p>
+                )}
+              </section>
+            </div>
+
+            {selectedDate ? (
+              <section className="dashboard-panel dashboard-activity-table">
+                <div className="section-heading">
+                  <div>
+                    <h2>Items for {formatDate(selectedDate)}</h2>
+                    <p className="news-meta">{activity.data?.total ?? 0} items</p>
+                  </div>
+                  <div className="dashboard-table-controls">
+                    <label>
+                      Sort by
+                      <select
+                        aria-label="Sort activity items"
+                        value={activitySort}
+                        onChange={(event) => {
+                          setActivitySort(event.target.value as DashboardActivitySort);
+                          setActivityPage(1);
+                        }}
+                      >
+                        <option value="date">Date</option>
+                        <option value="category">Category</option>
+                        <option value="source">Source</option>
+                      </select>
+                    </label>
+                    <a
+                      className="dashboard-export-link"
+                      href={dashboardApi.activityExportUrl(selectedDate, activitySort)}
+                      download
+                    >
+                      Export Excel
+                    </a>
+                  </div>
+                </div>
+                {activity.isError ? (
+                  <p className="banner banner-error" role="alert">
+                    Activity items could not be loaded.
+                  </p>
+                ) : null}
+                {activity.data?.items.length ? (
+                  <>
+                    <div className="dashboard-table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th scope="col">Item</th>
+                            <th scope="col">Category</th>
+                            <th scope="col">Source</th>
+                            <th scope="col">Date</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {activity.data.items.map((item) => (
+                            <tr key={item.id}>
+                              <td>
+                                <a href={item.link} target="_blank" rel="noopener noreferrer">
+                                  {item.headline}
+                                </a>
+                              </td>
+                              <td>{item.category}</td>
+                              <td>{item.sourceName}</td>
+                              <td>{formatDateTime(item.publishedAt ?? item.fetchedAt)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="pagination">
+                      <button
+                        type="button"
+                        className="button-secondary"
+                        disabled={activityPage <= 1}
+                        onClick={() => setActivityPage((page) => page - 1)}
+                      >
+                        Previous
+                      </button>
+                      <span>
+                        Page {activityPage} of {Math.max(1, Math.ceil(activity.data.total / 25))}
+                      </span>
+                      <button
+                        type="button"
+                        className="button-secondary"
+                        disabled={activityPage * 25 >= activity.data.total}
+                        onClick={() => setActivityPage((page) => page + 1)}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </>
+                ) : activity.isLoading ? (
+                  <LoadingState label="Loading activity items…" />
+                ) : (
+                  <p className="empty-state">No items were collected on this day.</p>
+                )}
+              </section>
+            ) : null}
+
             <section className="latest-section">
               <div className="section-heading">
                 <h2>Latest items</h2>
@@ -139,13 +353,75 @@ export function HomePage() {
               {live.data.latestItems.length ? (
                 <div className="news-list">
                   {live.data.latestItems.map((item) => (
-                    <LatestItem item={item} key={item.id} />
+                    <LatestItem
+                      item={item}
+                      favorite={favoriteIds.has(item.id)}
+                      disabled={favoriteMutation.isPending}
+                      onToggleFavorite={toggleFavorite}
+                      key={item.id}
+                    />
                   ))}
                 </div>
               ) : (
                 <p className="empty-state">No news items have been collected yet.</p>
               )}
             </section>
+
+            <section className="latest-section">
+              <div className="section-heading">
+                <h2>Favorites</h2>
+              </div>
+              {favorites.isError ? (
+                <p className="banner banner-error" role="alert">
+                  Your favorites could not be loaded.
+                </p>
+              ) : favoriteItems.length ? (
+                <div className="news-list">
+                  {favoriteItems.map((item) => (
+                    <LatestItem
+                      item={item}
+                      favorite
+                      disabled={favoriteMutation.isPending}
+                      onToggleFavorite={toggleFavorite}
+                      key={item.id}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <p className="empty-state">Save an item to see it here.</p>
+              )}
+            </section>
+
+            <details className="dashboard-theme-settings">
+              <summary>Dashboard colors</summary>
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  themeMutation.mutate(themeDraft);
+                }}
+              >
+                <div className="dashboard-theme-fields">
+                  {themeFields.map(({ key, label }) => (
+                    <label key={key}>
+                      {label}
+                      <input
+                        type="color"
+                        value={themeDraft[key]}
+                        onChange={(event) =>
+                          setThemeDraft((current) => ({ ...current, [key]: event.target.value }))
+                        }
+                      />
+                    </label>
+                  ))}
+                </div>
+                <button type="submit" disabled={themeMutation.isPending}>
+                  {themeMutation.isPending ? 'Saving…' : 'Save colors'}
+                </button>
+                {themeMutation.isSuccess ? (
+                  <span role="status">Dashboard colors saved.</span>
+                ) : null}
+              </form>
+            </details>
           </>
         ) : live.isLoading ? (
           <LoadingState label="Loading dashboard…" />
@@ -184,7 +460,17 @@ function ConnectionLight({
   );
 }
 
-function LatestItem({ item }: { item: DashboardNewsItem }) {
+function LatestItem({
+  item,
+  favorite,
+  disabled,
+  onToggleFavorite,
+}: {
+  item: DashboardNewsItem;
+  favorite: boolean;
+  disabled: boolean;
+  onToggleFavorite: (item: DashboardNewsItem) => void;
+}) {
   return (
     <article className="news-card latest-card">
       <h3>
@@ -196,8 +482,41 @@ function LatestItem({ item }: { item: DashboardNewsItem }) {
         {item.sourceName} · {item.category} · {formatDateTime(item.publishedAt ?? item.fetchedAt)}
       </p>
       {item.summary ? <p className="news-summary">{item.summary}</p> : null}
+      <div className="news-actions">
+        <button
+          type="button"
+          className="button-secondary"
+          disabled={disabled}
+          aria-label={`${favorite ? 'Remove from' : 'Add to'} favorites: ${item.headline}`}
+          onClick={() => onToggleFavorite(item)}
+        >
+          {favorite ? 'Remove favorite' : 'Add to favorites'}
+        </button>
+      </div>
     </article>
   );
+}
+
+function dailyQuote(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const values = new Map(parts.map((part) => [part.type, part.value]));
+  const date = `${values.get('year')}-${values.get('month')}-${values.get('day')}`;
+  const index =
+    [...date].reduce((sum, character) => sum + character.charCodeAt(0), 0) % quotes.length;
+  return quotes[index] ?? quotes[0]!;
+}
+
+function formatDate(value: string): string {
+  const [year = 0, month = 1, day = 1] = value.split('-').map(Number);
+  return new Intl.DateTimeFormat('en-IN', {
+    dateStyle: 'medium',
+    timeZone: 'Asia/Kolkata',
+  }).format(new Date(Date.UTC(year, month - 1, day, 12)));
 }
 
 function formatDateTime(value: string): string {
