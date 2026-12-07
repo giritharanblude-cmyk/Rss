@@ -45,6 +45,9 @@ export const dashboardThemeSchema = z
   })
   .strict();
 export type DashboardTheme = z.infer<typeof dashboardThemeSchema>;
+export const dashboardNotesBodySchema = z.object({
+  notes: z.string().max(5000),
+});
 
 export const dashboardActivityQuerySchema = z.object({
   date: dateOnlySchema,

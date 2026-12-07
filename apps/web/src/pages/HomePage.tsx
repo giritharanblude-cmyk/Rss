@@ -7,6 +7,7 @@ import type { DashboardNewsItem } from '../api/client';
 import { dashboardApi, type DashboardActivitySort } from '../api/dashboard';
 import { AppHeader } from '../components/AppHeader';
 import { LoadingState } from '../components/LoadingState';
+import { Toast } from '../components/Toast';
 
 const LazyDashboardCharts = lazy(() =>
   import('../components/DashboardCharts').then((module) => ({
@@ -43,6 +44,8 @@ export function HomePage() {
   const [selectedDate, setSelectedDate] = useState<string>();
   const [activitySort, setActivitySort] = useState<DashboardActivitySort>('date');
   const [activityPage, setActivityPage] = useState(1);
+  const [notesDraft, setNotesDraft] = useState('');
+  const [sendNotice, setSendNotice] = useState<string | null>(null);
   const [themeDraft, setThemeDraft] = useState<DashboardTheme>({
     background: '#f7f9fb',
     surface: '#ffffff',
@@ -85,6 +88,12 @@ export function HomePage() {
     enabled: online,
     retry: false,
   });
+  const notes = useQuery({
+    queryKey: ['dashboard-notes'],
+    queryFn: dashboardApi.notes,
+    enabled: online,
+    retry: false,
+  });
   const activity = useQuery({
     queryKey: ['dashboard-activity', selectedDate, activitySort, activityPage],
     queryFn: () => dashboardApi.activity(selectedDate ?? '', activitySort, activityPage),
@@ -110,6 +119,22 @@ export function HomePage() {
       await queryClient.invalidateQueries({ queryKey: ['dashboard-live'] });
     },
   });
+  const notesMutation = useMutation({
+    mutationFn: (notes: string) => dashboardApi.saveNotes(notes),
+    onSuccess: ({ notes: savedNotes }) => {
+      setNotesDraft(savedNotes);
+      queryClient.setQueryData(['dashboard-notes'], { notes: savedNotes });
+    },
+  });
+  const sendNow = useMutation({
+    mutationFn: ({ id, channel }: { id: string; channel: 'email' | 'whatsapp' }) =>
+      api.sendNewsNow(id, channel),
+    onSuccess: (result) => {
+      setSendNotice(`Queued ${result.queued} ${result.queued === 1 ? 'delivery' : 'deliveries'}.`);
+      void queryClient.invalidateQueries({ queryKey: ['delivery-list'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-live'] });
+    },
+  });
 
   useEffect(() => {
     if (live.data?.theme && !themeHydrated.current) {
@@ -117,6 +142,13 @@ export function HomePage() {
       themeHydrated.current = true;
     }
   }, [live.data?.theme]);
+  const notesHydrated = useRef(false);
+  useEffect(() => {
+    if (notes.data && !notesHydrated.current) {
+      setNotesDraft(notes.data.notes);
+      notesHydrated.current = true;
+    }
+  }, [notes.data]);
 
   if (isLoading) {
     return (
@@ -192,6 +224,12 @@ export function HomePage() {
             Your dashboard change could not be saved. Please try again.
           </p>
         ) : null}
+        {sendNow.isError ? (
+          <p className="banner banner-error" role="alert">
+            {sendNow.error.message}
+          </p>
+        ) : null}
+        <Toast message={sendNotice} onDismiss={() => setSendNotice(null)} />
         {live.data ? (
           <>
             <section className="dashboard-summary-grid" aria-label="Your dashboard summary">
@@ -233,21 +271,63 @@ export function HomePage() {
                   primaryColor={themeDraft.primary}
                 />
               </Suspense>
-              <section className="dashboard-panel" aria-labelledby="top-sources-heading">
-                <h2 id="top-sources-heading">Top sources</h2>
-                {live.data.topSources?.length ? (
-                  <ol className="dashboard-source-list">
-                    {live.data.topSources.map((source) => (
-                      <li key={source.sourceId}>
-                        <span>{source.sourceName}</span>
-                        <strong>{source.items}</strong>
-                      </li>
-                    ))}
-                  </ol>
-                ) : (
-                  <p className="empty-state">No source items yet.</p>
-                )}
-              </section>
+              <div className="dashboard-sidebar">
+                <section className="dashboard-panel" aria-labelledby="top-sources-heading">
+                  <h2 id="top-sources-heading">Top sources</h2>
+                  {live.data.topSources?.length ? (
+                    <ol className="dashboard-source-list">
+                      {live.data.topSources.map((source) => (
+                        <li key={source.sourceId}>
+                          <span>{source.sourceName}</span>
+                          <strong>{source.items}</strong>
+                        </li>
+                      ))}
+                    </ol>
+                  ) : (
+                    <p className="empty-state">No source items yet.</p>
+                  )}
+                </section>
+                <section className="dashboard-panel" aria-labelledby="dashboard-notes-heading">
+                  <h2 id="dashboard-notes-heading">Notes</h2>
+                  {notes.isLoading ? <p className="empty-state">Loading notes…</p> : null}
+                  {notes.isError ? (
+                    <p className="banner banner-error" role="alert">
+                      Your notes could not be loaded.
+                    </p>
+                  ) : null}
+                  <form
+                    className="dashboard-notes"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      notesMutation.mutate(notesDraft);
+                    }}
+                  >
+                    <label htmlFor="dashboard-notes-input">Private notes</label>
+                    <textarea
+                      id="dashboard-notes-input"
+                      maxLength={5000}
+                      value={notesDraft}
+                      disabled={!notes.isSuccess || !online || notesMutation.isPending}
+                      onChange={(event) => {
+                        setNotesDraft(event.target.value);
+                        notesMutation.reset();
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={!notes.isSuccess || !online || notesMutation.isPending}
+                    >
+                      {notesMutation.isPending ? 'Saving…' : 'Save notes'}
+                    </button>
+                    {notesMutation.isSuccess ? <span role="status">Notes saved.</span> : null}
+                    {notesMutation.isError ? (
+                      <p className="banner banner-error" role="alert">
+                        {notesMutation.error.message}
+                      </p>
+                    ) : null}
+                  </form>
+                </section>
+              </div>
             </div>
 
             {selectedDate ? (
@@ -358,6 +438,8 @@ export function HomePage() {
                       favorite={favoriteIds.has(item.id)}
                       disabled={favoriteMutation.isPending}
                       onToggleFavorite={toggleFavorite}
+                      sendPending={sendNow.isPending && sendNow.variables?.id === item.id}
+                      onSend={(channel) => sendNow.mutate({ id: item.id, channel })}
                       key={item.id}
                     />
                   ))}
@@ -465,11 +547,15 @@ function LatestItem({
   favorite,
   disabled,
   onToggleFavorite,
+  sendPending = false,
+  onSend,
 }: {
   item: DashboardNewsItem;
   favorite: boolean;
   disabled: boolean;
   onToggleFavorite: (item: DashboardNewsItem) => void;
+  sendPending?: boolean;
+  onSend?: (channel: 'email' | 'whatsapp') => void;
 }) {
   return (
     <article className="news-card latest-card">
@@ -492,6 +578,26 @@ function LatestItem({
         >
           {favorite ? 'Remove favorite' : 'Add to favorites'}
         </button>
+        {onSend ? (
+          <>
+            <button
+              type="button"
+              className="button-secondary"
+              disabled={sendPending}
+              onClick={() => onSend('whatsapp')}
+            >
+              Send now to WhatsApp
+            </button>
+            <button
+              type="button"
+              className="button-secondary"
+              disabled={sendPending}
+              onClick={() => onSend('email')}
+            >
+              Send now by email
+            </button>
+          </>
+        ) : null}
       </div>
     </article>
   );

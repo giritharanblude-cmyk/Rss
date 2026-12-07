@@ -42,6 +42,7 @@ export const users = pgTable(
       .$type<DashboardTheme>()
       .notNull()
       .default({ ...DEFAULT_DASHBOARD_THEME }),
+    dashboardNotes: text('dashboard_notes').notNull().default(''),
     email: text('email').notNull(),
     phone: text('phone'),
     emailLookupHash: text('email_lookup_hash').notNull(),

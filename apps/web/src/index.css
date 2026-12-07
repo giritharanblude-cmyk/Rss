@@ -382,15 +382,7 @@ button:disabled {
   margin-top: 1rem;
 }
 
-.dashboard-chart-card {
-  min-width: 0;
-  padding: 1rem;
-  background: #ffffff;
-  border: 1px solid #d9e2ec;
-  border-radius: 10px;
-}
-
-.dashboard-chart-card h2 {
+.dashboard-chart-grid h2 {
   margin: 0 0 0.75rem;
   font-size: 1rem;
 }
@@ -487,7 +479,6 @@ button:disabled {
 .dashboard-main .metric-card,
 .dashboard-quote-card,
 .dashboard-panel,
-.dashboard-chart-card,
 .dashboard-main .news-card,
 .dashboard-theme-settings {
   color: var(--dashboard-text, #1f2933);
@@ -500,6 +491,19 @@ button:disabled {
 .dashboard-panel {
   min-width: 0;
   padding: 1rem;
+}
+
+.dashboard-sidebar {
+  display: grid;
+  gap: 0.8rem;
+  min-width: 0;
+}
+
+.dashboard-notes textarea {
+  display: block;
+  width: 100%;
+  min-height: 8rem;
+  resize: vertical;
 }
 
 .dashboard-quote-card {
@@ -531,11 +535,7 @@ button:disabled {
   margin-top: 0;
 }
 
-.dashboard-chart-card {
-  padding: 1rem;
-}
-
-.dashboard-chart-card h2 {
+.dashboard-chart-grid h2 {
   color: var(--dashboard-text, #1f2933);
 }
 

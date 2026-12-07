@@ -58,5 +58,7 @@ export type DashboardRepository = {
   removeFavorite(ownerUserId: string, newsItemId: string): Promise<boolean>;
   getDashboardTheme(ownerUserId: string): Promise<DashboardTheme | null>;
   saveDashboardTheme(ownerUserId: string, theme: DashboardTheme): Promise<DashboardTheme | null>;
+  getDashboardNotes(ownerUserId: string): Promise<string | null>;
+  saveDashboardNotes(ownerUserId: string, notes: string): Promise<string | null>;
   setImportant(id: string, important: boolean): Promise<boolean>;
 };

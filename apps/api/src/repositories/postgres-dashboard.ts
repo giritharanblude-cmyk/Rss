@@ -340,6 +340,24 @@ export class PostgresDashboardRepository implements DashboardRepository {
     return rows[0]?.theme ?? null;
   }
 
+  async getDashboardNotes(ownerUserId: string): Promise<string | null> {
+    const rows = await this.db
+      .select({ notes: users.dashboardNotes })
+      .from(users)
+      .where(eq(users.id, ownerUserId))
+      .limit(1);
+    return rows[0]?.notes ?? null;
+  }
+
+  async saveDashboardNotes(ownerUserId: string, notes: string): Promise<string | null> {
+    const rows = await this.db
+      .update(users)
+      .set({ dashboardNotes: notes })
+      .where(eq(users.id, ownerUserId))
+      .returning({ notes: users.dashboardNotes });
+    return rows[0]?.notes ?? null;
+  }
+
   async listNews(filters: NewsFeedFilters): Promise<{ items: DashboardNewsItem[]; total: number }> {
     const conditions: SQL[] = [isNull(newsItems.duplicateOf)];
     if (filters.ownerUserId) conditions.push(eq(sources.ownerUserId, filters.ownerUserId));

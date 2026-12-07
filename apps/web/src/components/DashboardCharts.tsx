@@ -87,7 +87,7 @@ export function DashboardCharts({
 
   return (
     <section className="dashboard-chart-grid" aria-label="Dashboard activity">
-      <article className="dashboard-chart-card">
+      <article>
         <h2>News activity</h2>
         {dailyActivity && days.length ? (
           <>
