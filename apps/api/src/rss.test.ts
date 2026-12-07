@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadConfig } from './config';
 import { newsItems } from './db/schema';
 import { MemoryFeedRepository } from './repositories/memory-feeds';
 import { runDueFeedsOnce, runRetention } from './rss/background';
@@ -704,27 +705,86 @@ describe('RSS and Atom fetching', () => {
 describe('retention', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('removes news and delivery records older than their configured limits', async () => {
-    const repo = new MemoryFeedRepository();
-    await repo.addNewsForTest(
-      { sourceId: 'old-source', headline: 'Old story' },
-      new Date('2026-01-01T00:00:00Z'),
-    );
-    await repo.addNewsForTest(
-      { sourceId: 'new-source', headline: 'Recent story' },
-      new Date('2026-10-01T00:00:00Z'),
-    );
-    await repo.addDeliveryForTest(new Date('2026-01-01T00:00:00Z'));
-    await repo.addDeliveryForTest(new Date('2026-10-01T00:00:00Z'));
-
-    const result = await runRetention(repo, {
-      newsDays: 90,
-      deliveryDays: 180,
-      now: () => now,
+  it('defaults to 30 days of news and 180 days of delivery records', () => {
+    const config = loadConfig({
+      JWT_SECRET: 'x'.repeat(32),
+      SETTINGS_ENCRYPTION_KEY: 'test-key',
     });
 
-    expect(result).toEqual({ newsDeleted: 1, deliveriesDeleted: 1 });
-    expect((await repo.listNewsForTest()).map((item) => item.headline)).toEqual(['Recent story']);
+    expect(config.RETENTION_NEWS_DAYS).toBe(30);
+    expect(config.RETENTION_DELIVERIES_DAYS).toBe(180);
+  });
+
+  it('removes only expired news and deliveries globally and safely on repeat runs', async () => {
+    const repo = new MemoryFeedRepository();
+    const ownerOneSource = await repo.createSource(
+      {
+        name: 'Owner one news',
+        website: 'https://owner-one.example.test',
+        rssUrl: 'https://owner-one.example.test/feed.xml',
+        mode: 'all',
+        topics: [],
+        region: null,
+        intervalMinutes: 60,
+        active: true,
+      },
+      'owner-one',
+    );
+    const ownerTwoSource = await repo.createSource(
+      {
+        name: 'Owner two news',
+        website: 'https://owner-two.example.test',
+        rssUrl: 'https://owner-two.example.test/feed.xml',
+        mode: 'all',
+        topics: [],
+        region: null,
+        intervalMinutes: 60,
+        active: true,
+      },
+      'owner-two',
+    );
+    const newsCutoff = new Date(now.getTime() - 30 * 86_400_000);
+    const deliveryCutoff = new Date(now.getTime() - 180 * 86_400_000);
+    await repo.addNewsForTest(
+      {
+        sourceId: ownerOneSource.id,
+        headline: 'Old published story',
+        publishedAt: new Date(newsCutoff.getTime() - 1),
+      },
+      now,
+    );
+    await repo.addNewsForTest(
+      { sourceId: ownerOneSource.id, headline: 'Recent published story', publishedAt: newsCutoff },
+      now,
+    );
+    await repo.addNewsForTest(
+      { sourceId: ownerTwoSource.id, headline: 'Old unpublished story', publishedAt: null },
+      new Date(newsCutoff.getTime() - 1),
+    );
+    await repo.addNewsForTest(
+      { sourceId: ownerTwoSource.id, headline: 'Recent unpublished story', publishedAt: null },
+      newsCutoff,
+    );
+    await repo.addDeliveryForTest(new Date(deliveryCutoff.getTime() - 1), 'owner-one');
+    await repo.addDeliveryForTest(deliveryCutoff, 'owner-two');
+
+    const options = {
+      newsDays: 30,
+      deliveryDays: 180,
+      now: () => now,
+    };
+    const result = await runRetention(repo, options);
+
+    expect(result).toEqual({ newsDeleted: 2, deliveriesDeleted: 1 });
+    expect((await repo.listNewsForTest()).map((item) => item.headline)).toEqual([
+      'Recent published story',
+      'Recent unpublished story',
+    ]);
+    expect(await repo.listSources()).toHaveLength(2);
     expect(await repo.countDeliveriesForTest()).toBe(1);
+    await expect(runRetention(repo, options)).resolves.toEqual({
+      newsDeleted: 0,
+      deliveriesDeleted: 0,
+    });
   });
 });

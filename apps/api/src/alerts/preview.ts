@@ -98,7 +98,12 @@ export class AlertPreviewService {
           : categories
         : recipient.topics.filter((category) => categories.includes(category));
       if (!recipientCategories.length && !keywordCategories.length) continue;
-      const since = input.kind === 'digest' ? await this.preview.lastDigestAt(recipient.id) : null;
+      let since: Date | null = null;
+      if (input.kind === 'digest') {
+        const lastDigestAt = await this.preview.lastDigestAt(recipient.id);
+        const cutoff = new Date(this.now().getTime() - 30 * 86_400_000);
+        since = lastDigestAt && lastDigestAt > cutoff ? lastDigestAt : cutoff;
+      }
       const items = await this.preview.listPreviewNews({
         ...(ownerUserId ? { ownerUserId } : {}),
         since,
