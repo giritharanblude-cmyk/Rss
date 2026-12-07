@@ -346,6 +346,61 @@ describe('dashboard and news routes', () => {
     });
   });
 
+  it('saves and loads dashboard notes only for the signed-in user', async () => {
+    context = await createTestContext();
+    const member = await seedMember(context.users, {
+      name: 'Mina',
+      email: 'mina@example.test',
+      password: 'member-password-1',
+    });
+    const masterCookie = (
+      await loginAndVerify(context.app, context.email, 'Admin', 'master-password-1')
+    ).cookie;
+    const memberCookie = (
+      await loginAndVerify(context.app, context.email, member.name, 'member-password-1')
+    ).cookie;
+
+    const masterInitial = await context.app.inject({
+      method: 'GET',
+      url: '/api/dashboard/notes',
+      headers: { cookie: masterCookie },
+    });
+    const masterSave = await context.app.inject({
+      method: 'PUT',
+      url: '/api/dashboard/notes',
+      headers: { cookie: masterCookie },
+      payload: { notes: 'Master-only reminder' },
+    });
+    const memberInitial = await context.app.inject({
+      method: 'GET',
+      url: '/api/dashboard/notes',
+      headers: { cookie: memberCookie },
+    });
+    const memberSave = await context.app.inject({
+      method: 'PUT',
+      url: '/api/dashboard/notes',
+      headers: { cookie: memberCookie },
+      payload: { notes: 'Member-only reminder' },
+    });
+    const masterAfterMemberSave = await context.app.inject({
+      method: 'GET',
+      url: '/api/dashboard/notes',
+      headers: { cookie: masterCookie },
+    });
+    const memberAfterSave = await context.app.inject({
+      method: 'GET',
+      url: '/api/dashboard/notes',
+      headers: { cookie: memberCookie },
+    });
+
+    expect(masterInitial.json()).toEqual({ notes: '' });
+    expect(masterSave.json()).toEqual({ notes: 'Master-only reminder' });
+    expect(memberInitial.json()).toEqual({ notes: '' });
+    expect(memberSave.json()).toEqual({ notes: 'Member-only reminder' });
+    expect(masterAfterMemberSave.json()).toEqual({ notes: 'Master-only reminder' });
+    expect(memberAfterSave.json()).toEqual({ notes: 'Member-only reminder' });
+  });
+
   it('filters activity by Asia/Kolkata day boundaries and sorts by category or source', async () => {
     context = await createTestContext();
     const member = await seedMember(context.users, {

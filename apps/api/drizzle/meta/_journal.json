@@ -113,6 +113,13 @@
       "when": 1796464416018,
       "tag": "0015_dashboard_personalization",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796646904867,
+      "tag": "0016_dashboard_notes",
+      "breakpoints": true
     }
   ]
 }

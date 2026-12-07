@@ -44,6 +44,7 @@ export class MemoryFeedRepository
   private readonly news = new Map<string, NewsRecord>();
   private readonly favorites = new Map<string, Set<string>>();
   private readonly dashboardThemes = new Map<string, DashboardTheme>();
+  private readonly dashboardNotes = new Map<string, string>();
   private readonly deliveries: {
     id: string;
     ownerUserId: string;
@@ -418,6 +419,15 @@ export class MemoryFeedRepository
   ): Promise<DashboardTheme | null> {
     this.dashboardThemes.set(ownerUserId, { ...theme });
     return { ...theme };
+  }
+
+  async getDashboardNotes(ownerUserId: string): Promise<string | null> {
+    return this.dashboardNotes.get(ownerUserId) ?? '';
+  }
+
+  async saveDashboardNotes(ownerUserId: string, notes: string): Promise<string | null> {
+    this.dashboardNotes.set(ownerUserId, notes);
+    return notes;
   }
 
   async listNews(filters: NewsFeedFilters): Promise<{ items: DashboardNewsItem[]; total: number }> {

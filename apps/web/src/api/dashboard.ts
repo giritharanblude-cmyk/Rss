@@ -61,6 +61,12 @@ export const dashboardApi = {
       method: 'PATCH',
       body: JSON.stringify(theme),
     }),
+  notes: () => jsonRequest<{ notes: string }>('/api/dashboard/notes'),
+  saveNotes: (notes: string) =>
+    jsonRequest<{ notes: string }>('/api/dashboard/notes', {
+      method: 'PUT',
+      body: JSON.stringify({ notes }),
+    }),
   activity: (date: string, sort: DashboardActivitySort, page = 1) => {
     const params = new URLSearchParams({
       date,

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import {
   dashboardActivityQuerySchema,
+  dashboardNotesBodySchema,
   dashboardThemeSchema,
   newsListQuerySchema,
   updateNewsImportantBodySchema,
@@ -117,6 +118,22 @@ export function registerDashboardRoutes(
     const theme = await options.dashboard.saveDashboardTheme(user.id, body.data);
     if (!theme) throw new HttpError(404, 'Your dashboard settings were not found.');
     return reply.send({ theme });
+  });
+
+  app.get('/api/dashboard/notes', async (request, reply) => {
+    const user = await readUser(request, options.auth, options.jwtSecret);
+    const notes = await options.dashboard.getDashboardNotes(user.id);
+    if (notes === null) throw new HttpError(404, 'Your dashboard settings were not found.');
+    return reply.send({ notes });
+  });
+
+  app.put('/api/dashboard/notes', async (request, reply) => {
+    const user = await readUser(request, options.auth, options.jwtSecret);
+    const body = dashboardNotesBodySchema.safeParse(request.body);
+    if (!body.success) throw new HttpError(400, 'Check your dashboard notes and try again.');
+    const notes = await options.dashboard.saveDashboardNotes(user.id, body.data.notes);
+    if (notes === null) throw new HttpError(404, 'Your dashboard settings were not found.');
+    return reply.send({ notes });
   });
 
   app.get('/api/dashboard/activity', async (request, reply) => {

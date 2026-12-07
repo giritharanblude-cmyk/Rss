@@ -48,6 +48,9 @@ describe('DashboardCharts', () => {
     );
 
     expect(screen.getByTestId('rendered-chart')).toHaveAttribute('data-values', '1:0');
+    expect(screen.getByTestId('rendered-chart').closest('article')).not.toHaveClass(
+      'dashboard-chart-card',
+    );
     expect(screen.getByRole('button', { name: /7 Nov0/ })).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(screen.getByTestId('select-chart-bar'));
     expect(onSelectDate).toHaveBeenCalledWith('2026-11-07');

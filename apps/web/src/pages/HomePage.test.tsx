@@ -4,13 +4,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HomePage } from './HomePage';
 
 const mocks = vi.hoisted(() => ({
-  api: { me: vi.fn() },
+  api: { me: vi.fn(), sendNewsNow: vi.fn(), connectionSettings: vi.fn() },
   dashboardApi: {
     live: vi.fn(),
     favorites: vi.fn(),
     addFavorite: vi.fn(),
     removeFavorite: vi.fn(),
     saveTheme: vi.fn(),
+    notes: vi.fn(),
+    saveNotes: vi.fn(),
     activity: vi.fn(),
     activityExportUrl: vi.fn(),
   },
@@ -85,6 +87,10 @@ describe('HomePage', () => {
     mocks.dashboardApi.favorites.mockResolvedValue({ items: [] });
     mocks.dashboardApi.addFavorite.mockResolvedValue({ saved: true });
     mocks.dashboardApi.removeFavorite.mockResolvedValue(undefined);
+    mocks.api.sendNewsNow.mockResolvedValue({ queued: 1 });
+    mocks.api.connectionSettings.mockResolvedValue({ connections: [] });
+    mocks.dashboardApi.notes.mockResolvedValue({ notes: 'Private starting note' });
+    mocks.dashboardApi.saveNotes.mockImplementation(async (notes) => ({ notes }));
     mocks.dashboardApi.activity.mockResolvedValue({
       items: [item],
       date: '2026-11-03',
@@ -136,5 +142,30 @@ describe('HomePage', () => {
       }),
     );
     expect(await screen.findByText('Dashboard colors saved.')).toBeInTheDocument();
+  });
+
+  it('sends latest items to the selected channel and shows the News Feed result text', async () => {
+    renderHomePage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Send now to WhatsApp' }));
+    await waitFor(() => expect(mocks.api.sendNewsNow).toHaveBeenCalledWith(item.id, 'whatsapp'));
+    expect(await screen.findByText('Queued 1 delivery.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send now by email' }));
+    await waitFor(() => expect(mocks.api.sendNewsNow).toHaveBeenCalledWith(item.id, 'email'));
+  });
+
+  it('loads and saves the signed-in user’s private notes', async () => {
+    renderHomePage();
+
+    const textarea = await screen.findByRole('textbox', { name: 'Private notes' });
+    expect(textarea).toHaveValue('Private starting note');
+    fireEvent.change(textarea, { target: { value: 'Follow up with the clinic.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save notes' }));
+
+    await waitFor(() =>
+      expect(mocks.dashboardApi.saveNotes).toHaveBeenCalledWith('Follow up with the clinic.'),
+    );
+    expect(await screen.findByText('Notes saved.')).toBeInTheDocument();
   });
 });
