@@ -476,7 +476,7 @@ describe('recipient management and public preferences', () => {
 });
 
 describe('alerts and schedule', () => {
-  it('previews only consented, topic-matched recipients with unseen grouped content and a cap', async () => {
+  it('previews rule-matched content for consented recipients and keeps instant topics filtering', async () => {
     context = await createTestContext();
     const cookie = await masterCookie();
     const recipientIds: string[] = [];
@@ -562,11 +562,21 @@ describe('alerts and schedule', () => {
     });
     expect(preview.statusCode).toBe(200);
     expect(preview.json()).toMatchObject({
-      recipientCount: 1,
-      itemCount: 1,
+      recipientCount: 2,
+      itemCount: 2,
       groups: [
         {
           recipientName: 'Asha',
+          channels: ['email'],
+          itemsByCategory: [
+            {
+              category: 'Outbreaks and public health',
+              items: [{ headline: 'Vaccine advisory' }],
+            },
+          ],
+        },
+        {
+          recipientName: 'Other topic',
           channels: ['email'],
           itemsByCategory: [
             {
@@ -598,7 +608,7 @@ describe('alerts and schedule', () => {
       }[];
     };
     expect(allCategoriesResult.recipientCount).toBe(2);
-    expect(allCategoriesResult.itemCount).toBe(2);
+    expect(allCategoriesResult.itemCount).toBe(5);
     expect(
       allCategoriesResult.groups.map((group) => ({
         recipientName: group.recipientName,
@@ -615,11 +625,19 @@ describe('alerts and schedule', () => {
             category: 'Outbreaks and public health',
             headlines: ['Vaccine advisory'],
           },
+          {
+            category: 'Hospitals and industry',
+            headlines: ['Hospital funding update'],
+          },
         ],
       },
       {
         recipientName: 'Other topic',
         categories: [
+          {
+            category: 'Outbreaks and public health',
+            headlines: ['Vaccine advisory', 'Older vaccine advisory'],
+          },
           {
             category: 'Hospitals and industry',
             headlines: ['Hospital funding update'],

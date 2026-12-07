@@ -75,10 +75,6 @@ export class AlertPreviewService {
       throw new HttpError(400, 'Choose categories that belong to your account.');
     }
 
-    const allFixedCategoriesDigest =
-      input.kind === 'digest' &&
-      effectiveRule.topics.length === 0 &&
-      keywordCategoryIds.length === 0;
     const categories = effectiveRule.topics.length
       ? effectiveRule.topics
       : keywordCategoryIds.length
@@ -92,11 +88,10 @@ export class AlertPreviewService {
         effectiveRule.channels.includes(channel),
       );
       if (!channels.length) continue;
-      const recipientCategories: (typeof NEWS_CATEGORIES)[number][] = allFixedCategoriesDigest
-        ? recipient.topics.length
-          ? [...recipient.topics, 'Uncategorized']
-          : categories
-        : recipient.topics.filter((category) => categories.includes(category));
+      const recipientCategories: (typeof NEWS_CATEGORIES)[number][] =
+        input.kind === 'digest'
+          ? categories
+          : recipient.topics.filter((category) => categories.includes(category));
       if (!recipientCategories.length && !keywordCategories.length) continue;
       let since: Date | null = null;
       if (input.kind === 'digest') {
@@ -110,9 +105,14 @@ export class AlertPreviewService {
         importantOnly: input.kind === 'instant',
         categories: recipientCategories,
         keywordCategories,
-        keywordCategoryItemCategories: recipient.topics.length
-          ? recipient.topics
-          : [...NEWS_CATEGORIES],
+        keywordCategoryItemCategories:
+          input.kind === 'digest'
+            ? categories.length
+              ? categories
+              : [...NEWS_CATEGORIES]
+            : recipient.topics.length
+              ? recipient.topics
+              : [...NEWS_CATEGORIES],
         sourceIds,
         limit: input.limit,
       });
