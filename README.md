@@ -12,7 +12,7 @@ A single-URL web app for collecting healthcare news from RSS feeds, classifying 
 
 `PROGRESS.md` records a successful `/api/health` check through Pages and Funnel after a full PC restart. Direct-origin rejection and live OpenWA linking remain pending; see the current progress record before treating these as verified.
 
-The files under `netlify/` and `netlify.toml` are historical scaffolding. In particular, `netlify/edge-functions/origin-secret.js` is not used by the current Cloudflare Pages deployment.
+The former Netlify integration was historical scaffolding and has been removed. Its old edge function and planned `netlify.toml` are not part of the current Cloudflare Pages deployment.
 
 ## Requirements
 
