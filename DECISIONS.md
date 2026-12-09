@@ -4,17 +4,17 @@ One entry per decision: date, decision, reason.
 
 ## 2026-11-03
 
-- **Architecture: one URL, three free pieces.** Netlify serves the static React app and proxies `/api/*` to a single always-on Node service on a free VM; data lives in Neon Postgres. Reason: Netlify cannot hold an OpenWA session or run a timer; a single URL keeps cookies same-site and secrets off the browser.
-- **No Netlify Functions.** The whole backend (API, scheduler, OpenWA) runs as one Dockerised Node service on the VM. Reason: simpler code, all secrets in one place, avoids serverless time limits.
+- **Initial hosting plan (superseded):** a Netlify proxy, backend VM, and Neon database. Current hosting is Cloudflare Pages project `rss`, Fastify in Docker on the owner's Windows PC through Tailscale Funnel, Neon Primary, and a separate local OpenWA Docker service.
+- **API proxy:** the current proxy is a Cloudflare Pages Function. OpenWA runs as a separate local Docker service; it is not part of the Fastify API container.
 - **Monorepo via npm workspaces** (`apps/web`, `apps/api`, `packages/shared`). `packages/shared` compiles to CommonJS with type declarations; the API consumes it, the web app builds through Vite. Reason: shared zod schemas without bundler complexity.
 - **Frontend stack:** React + Vite + TypeScript, Tailwind CSS, React Router, TanStack Query. Tailwind is introduced with the first real UI in Phase 3; Phase 0 ships only the placeholder page.
 - **Backend stack:** Node.js 20 + TypeScript, Fastify, zod, pino, PostgreSQL via `pg` + Drizzle (migrations from Phase 1), `rss-parser`, `node-cron` with a DB-backed jobs table, `nodemailer`, OpenWA behind an adapter.
 - **Auth:** Argon2id password hashing, signed JWT in an httpOnly cookie, hashed single-use OTPs with expiry.
-- **Live updates:** 5-second polling of `GET /api/dashboard/live` (10 s when hidden, paused offline) with `ETag` / `If-None-Match`, not SSE/WebSocket. Reason: the Netlify proxy cuts long-lived connections.
+- **Live updates:** 5-second polling of `GET /api/dashboard/live` (10 s when hidden, paused offline) with `ETag` / `If-None-Match`, not SSE/WebSocket. Reason: this is the current dashboard design and avoids long-lived connections.
 - **Timezone:** store UTC; display and schedule in `Asia/Kolkata` by default (configurable).
 - **Neon access:** pooled connection string with `sslmode=require`, connect retry with backoff because compute scales to zero.
-- **Chromium for OpenWA on ARM:** base image `node:20-bookworm-slim`, system `chromium` via `apt`, `CHROME_PATH=/usr/bin/chromium`, `PUPPETEER_SKIP_DOWNLOAD=true`, `--no-sandbox` inside the container, arm64 builds via `docker buildx`.
-- **Retention:** nightly job deletes `news_items` older than 90 days and `deliveries` older than 180 days, both configurable.
+- **Initial OpenWA ARM image plan (historical):** the arm64 Chromium image proof below records the original container approach; OpenWA now runs as a separate local Docker service.
+- **Retention:** nightly job deletes `news_items` older than 30 days and `deliveries` older than 180 days, both configurable.
 
 - **Node/package pinning:** Node 20.19.5, npm 10.8.2, TypeScript 6.0.3, ESLint 10 flat config, Prettier 3.9.10, Vitest 4.1.12. Exact versions are pinned in each `package.json`; `npm ci` is used in CI and Docker. Reason: reproducible builds on free CI minutes.
 - **Fastify cookie compatibility:** use `@fastify/cookie` 10.0.1 and pin its test injector dependency `light-my-request` to 6.6.0. Reason: the newer cookie plugin/injector dependency chain selected `cookie@2`, which requires Node 22 while this project targets Node 20.
@@ -40,11 +40,11 @@ One entry per decision: date, decision, reason.
 
 ## 2026-11-10
 
-- **Frontend hosting: Cloudflare Pages.** The frontend moved to Cloudflare Pages, so the Netlify proxy configuration is no longer used. Reason: the frontend no longer uses Netlify.
-- **Cloudflare Pages API proxy:** Route `/api/*` through `functions/api/[[path]].ts` to `ORIGIN_BASE` and inject `X-Origin-Secret` from `ORIGIN_SECRET`. Reason: keep the API origin protected while serving the frontend from Cloudflare Pages.
+- **Current hosting: Cloudflare Pages and Tailscale Funnel.** Cloudflare Pages project `rss` serves the production build; `functions/api/[[path]].ts` forwards `/api/*` to the Fastify API in Docker on the owner's Windows PC through Tailscale Funnel. PostgreSQL uses Neon Primary. Reason: this is the current single-URL deployment.
+- **Cloudflare Pages API proxy:** Route `/api/*` through `functions/api/[[path]].ts` to `ORIGIN_BASE` and inject `X-Origin-Secret` from `ORIGIN_SECRET`. Direct-origin rejection remains pending live verification in `PROGRESS.md`.
 
-## Verified free-tier limits (checked 2026-11-03)
+## Historical free-tier research (checked 2026-11-03; not the current hosting plan)
 
-- **Netlify Free:** 300 credits/month, 1 concurrent build, 1 team owner. Production deploy = 15 credits; compute = 5–10 credits/GB-hour; bandwidth = 10–20 credits/GB; web requests = 2–3 credits per 10k. Projects pause when credits run out. Implication: keep the bundle small, cache aggressively, keep API calls short, and do long work as background jobs. The ~26 s proxy cut-off is treated as the operational ceiling.
-- **Neon Free:** 1 GB Postgres storage per project (20 GB total across projects), 100 CU-hours per project per month (≈400 h at 0.25 CU), scale-to-zero after 5 minutes idle, 5 GB public egress per project per month, 10 branches, autoscale up to 2 CU. Implication: the 90/180-day retention job and the 70% storage warning are required, not optional.
-- **Oracle Cloud Always Free Ampere A1:** 2 OCPUs and 12 GB RAM total (1,500 OCPU-hours + 9,000 GB-hours/month) since June 2026 — down from 4 OCPU/24 GB. Idle reclamation applies if, over 7 days, 95th-percentile CPU < 20%, network < 20%, and memory < 20% (A1). Implication: keep the instance genuinely active and document recovery; do not assume 24 GB.
+- **Netlify Free:** Historical plan research only; Netlify is not the current frontend host.
+- **Neon Free:** Historical plan research only. Current retention is 30 days for news and 180 days for deliveries.
+- **Oracle Cloud Always Free Ampere A1:** Historical VM research only; the current backend host is the owner's Windows PC.

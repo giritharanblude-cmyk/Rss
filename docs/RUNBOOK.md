@@ -2,24 +2,26 @@
 
 ## Deploy
 
-Keep production values outside Git. Create a host-side `.env` from `.env.example`, restrict its permissions, and set every required value there or through the host's secret manager. The API requires `DATABASE_URL`, `PUBLIC_APP_ORIGIN`, `ORIGIN_SECRET` (at least 16 characters), `JWT_SECRET` (at least 32 characters), `SETTINGS_ENCRYPTION_KEY` (32 bytes encoded as hex or Base64), and `MASTER_EMAIL`. Set `ORIGIN_HOST` to the public Caddy hostname. Compose enables origin-secret enforcement and publishes the API only on loopback.
+Cloudflare Pages project `rss` serves the production web build. Its Pages Function at `functions/api/[[path]].ts` forwards `/api/*` to `ORIGIN_BASE` and adds the `X-Origin-Secret` header from `ORIGIN_SECRET`. Set those values in the Pages project environment; keep the secret out of Git.
 
-Set the same `ORIGIN_SECRET` in Netlify's environment with Edge Functions access. Change the example API destination in `netlify.toml` to the deployed origin hostname and redeploy. Point that hostname to the VM. Allow inbound TCP 80/443 and SSH only from the administrator's IP in the cloud firewall; do not expose port 3001. Caddy obtains and renews HTTPS certificates.
+The Fastify API runs in Docker on the owner's Windows PC using `deploy/docker-compose.yml`. Create a protected `.env` from `.env.example` and set `DATABASE_URL` for Neon Primary, `PUBLIC_APP_ORIGIN`, `ORIGIN_SECRET` (at least 16 characters), `JWT_SECRET` (at least 32 characters), `SETTINGS_ENCRYPTION_KEY` (32 bytes encoded as hex or Base64), and `MASTER_EMAIL`. Expose the API through Tailscale Funnel and set `ORIGIN_BASE` to that Funnel origin. The `PROGRESS.md` record confirms `/api/health` returned HTTP 200 through Pages and Funnel after a full PC restart; live direct-origin rejection remains pending.
 
-From the repository root, start the stack:
+OpenWA runs as a separate local Docker service for WhatsApp. Configure the API's OpenWA settings to connect to that service. `PROGRESS.md` records that no WhatsApp session is currently connected; do not treat the adapter's presence as live account verification.
 
-```sh
+From PowerShell at the repository root, start the API stack:
+
+```powershell
 docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
 docker compose --env-file .env -f deploy/docker-compose.yml ps
 ```
 
-The API health check must be healthy before Caddy serves it. Confirm the Netlify URL loads, then test login and the connection indicators. Set SMTP and OpenWA variables as needed; the application also supports configuring these connections in Settings. Seed the master once by supplying `MASTER_NAME`, `MASTER_EMAIL`, `MASTER_PASSWORD`, `DATABASE_URL`, and `SETTINGS_ENCRYPTION_KEY` to the operator environment and running `npm run seed:master -w @healthcare/api`.
+Confirm the API container is healthy, then check the Pages URL and sign-in. Set SMTP variables as needed; the application also supports configuring email and OpenWA connections in Settings. Seed the master once by supplying `MASTER_NAME`, `MASTER_EMAIL`, `MASTER_PASSWORD`, `DATABASE_URL`, and `SETTINGS_ENCRYPTION_KEY` to the operator environment and running `npm run seed:master -w @healthcare/api`.
 
 The example environment file documents optional SMTP (`SMTP_*`, `MAIL_FROM_*`), OpenWA (`OPENWA_*`), master-seed, timezone, retention, and polling settings. Never commit the production `.env`.
 
 ## WhatsApp relink
 
-Open the operator interface for the configured OpenWA service, start/restart its session, and scan its QR code with the intended WhatsApp account. Confirm the account remains connected and the WhatsApp indicator updates in Settings. Do not start a second session for the same account. The OpenWA service owns its session data; the API container's named volume is not an OpenWA session backup.
+Start the separate local OpenWA Docker service and use its operator interface to scan the QR code with the intended WhatsApp account. Configure the service URL and API key in the API's OpenWA settings. Confirm the account remains connected and the WhatsApp indicator updates in Settings. Do not start a second session for the same account. The OpenWA service owns its session data; the API container's named volume is not an OpenWA session backup. The current `PROGRESS.md` record says no session is connected.
 
 ## Stuck delivery queue
 
@@ -58,23 +60,9 @@ node deploy/backup-openwa.mjs
 
 The script writes compressed archives and retains the seven newest. Schedule it weekly using the host's protected scheduler environment (for example, Sunday at 03:00 with `0 3 * * 0`). Monitor its logs and confirm that each archive is created successfully.
 
-To restore, work on the host that runs OpenWA. Set `OPENWA_ARCHIVE`, `OPENWA_SESSION_DIR`, `OPENWA_USER`, and `OPENWA_GROUP` to the verified archive, configured session path, and service account. Stop OpenWA, extract to a new sibling staging directory, inspect it, and only then swap it into place. Keep the archive and current session directory intact until validation:
+To restore, work on the owner's Windows PC where the OpenWA Docker service runs. Set `OPENWA_ARCHIVE` and `OPENWA_SESSION_DIR` to the verified archive and the session path used by that service. Confirm the path is accessible to the backup process. Stop the OpenWA container, restore to a staging directory or volume, inspect the restored files, and start the service. Keep the archive and current session intact until validation. Use the OpenWA service's Docker configuration to stop and start its container; do not assume the API container's volume is the OpenWA session.
 
-```sh
-tar -tzf "$OPENWA_ARCHIVE"
-sudo systemctl stop openwa
-RESTORE_STAGING="$(sudo mktemp -d "${OPENWA_SESSION_DIR}.restore.XXXXXX")"
-sudo tar --extract --gzip --file "$OPENWA_ARCHIVE" --directory "$RESTORE_STAGING" --same-owner --same-permissions
-sudo find "$RESTORE_STAGING" -maxdepth 2 -type f -print
-PRE_RESTORE="${OPENWA_SESSION_DIR}.pre-restore-$(date +%Y%m%dT%H%M%S)"
-if [ -e "$OPENWA_SESSION_DIR" ]; then sudo mv "$OPENWA_SESSION_DIR" "$PRE_RESTORE"; fi
-sudo mv "$RESTORE_STAGING" "$OPENWA_SESSION_DIR"
-sudo chown -R "$OPENWA_USER:$OPENWA_GROUP" "$OPENWA_SESSION_DIR"
-sudo systemctl start openwa
-sudo systemctl status --no-pager openwa
-```
-
-Confirm the service reconnects and the expected account session is usable. If it does not, stop OpenWA, move the failed restore aside, move `$PRE_RESTORE` back to `$OPENWA_SESSION_DIR` (when a previous directory existed), correct ownership, and restart. Keep the prior directory and archive until recovery is verified; session data is sensitive.
+Confirm the service reconnects and the expected account session is usable. If it does not, stop the OpenWA container, restore the previous volume or session directory, and restart. Keep the prior session and archive until recovery is verified; session data is sensitive.
 
 ## Neon asleep or over its limit
 
@@ -98,6 +86,6 @@ After a successful rotation, update `SETTINGS_ENCRYPTION_KEY` in the protected `
 
 The database changes are atomic: interruption before commit rolls them back, so restart with the old key. If the transaction committed but the new key has not been deployed (or the new-key startup check fails), keep the API stopped and run the utility in reverse, setting `OLD_SETTINGS_ENCRYPTION_KEY` to the new key and `NEW_SETTINGS_ENCRYPTION_KEY` to the original key; restore the original `SETTINGS_ENCRYPTION_KEY` and restart. Do not discard either key or the pre-rotation backup until recovery is confirmed. Production key generation, custody, and access/recovery policy remain a human task (`7.8.4`).
 
-## VM reclaimed or unavailable
+## Owner PC unavailable
 
-Free VM providers may reclaim idle instances; do not rely on artificial keep-alive traffic. Monitor the provider account and keep deployment configuration, database backups, and the OpenWA session archive separate from the VM. After reclaim, provision a replacement, restore the firewall and persistent data, deploy using this guide, restore a verified database backup only when needed, and confirm the Netlify proxy and health check before reopening traffic.
+The API is available only while the owner's Windows PC and Docker services are running. After a restart, confirm Docker has started the API and OpenWA services and that Tailscale Funnel is available. Use the Pages URL to check `/api/health`; `PROGRESS.md` records one successful full-PC-restart check. If the PC or data is unavailable, restore from verified backups and an approved host before switching the Pages origin. Do not claim recovery is complete until the API and OpenWA status have been checked.

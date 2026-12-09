@@ -36,7 +36,7 @@ A web app that collects healthcare news from RSS feeds, categorizes and de-dupli
 6. **Never store or display full articles.** Keep only headline, short summary (2 lines, from the feed), source, category, timestamp, and link.
 7. **Send only to recipients who have consented.** "Reply STOP" must work on WhatsApp; every email has Unsubscribe and Manage topics links.
 8. Delivery Log colour code: **Green = Delivered, Amber = Pending or Retrying, Red = Failed**.
-9. The web app is served from **Netlify, on a single URL** (Section 5).
+9. The web app is served from **Cloudflare Pages project `rss`, on a single URL** (Section 5).
 10. The whole stack must run on **free tiers**. Do not introduce any paid service or dependency without recording it in `OPEN_QUESTIONS.md` and stopping for approval.
 
 ---
@@ -121,83 +121,63 @@ Each phase ends with a gate. A phase is complete only when **every** item is tru
 
 ## 5. ARCHITECTURE (decide in Phase 0, record in DECISIONS.md)
 
-### 5.1 One URL, three free pieces
+### 5.1 Current production topology
 
-The browser only ever sees one address, for example `https://news.example.com`. Netlify serves the web app and quietly forwards `/api/*` to the backend on an always-on VM. The database and mailbox are never visible to users.
+The browser sees one public URL. Cloudflare Pages project `rss` serves the production React build. Its Pages Function forwards `/api/*` to the Fastify API running in Docker on the owner's Windows PC, reached through Tailscale Funnel. PostgreSQL is on the Neon Primary branch.
 
 ```
- Browser ──► https://news.example.com   (Netlify free tier)
+ Browser ──► Cloudflare Pages project "rss"
                  │ static React app
-                 │ /api/*  ── rewrite (proxy) ──►  Backend on free VM  (always on)
-                 │                                   ├─ REST API
-                 │                                   ├─ Scheduler (RSS fetch, digests, retries)
-                 │                                   ├─ OpenWA client (WhatsApp session)
-                 │                                   └─ SMTP client (Hostinger)
-                 │                                          │
-                 │                                          ▼
-                 │                                   Neon Postgres (free tier)
+                 │ /api/*  ── Pages Function ──► Tailscale Funnel
+                 │                                    │
+                 │                                    ▼
+                 │                             Owner Windows PC
+                 │                              └─ Fastify API (Docker)
+                 │                                   ├─ Scheduler
+                 │                                   ├─ SMTP client
+                 │                                   └─ OpenWA settings ──► Local OpenWA Docker service
+                 │                                   └─ Neon PostgreSQL (Primary)
 ```
 
-**Why the split:** Netlify cannot run a long-lived process. OpenWA must hold a persistent WhatsApp Web session, and the scheduler must fire on a timer, so both live on the VM. Do **not** try to run OpenWA or the scheduler in Netlify Functions. If asked, explain why and refuse.
+The Pages Function is `functions/api/[[path]].ts`; it forwards requests to `ORIGIN_BASE` and adds `X-Origin-Secret` from `ORIGIN_SECRET`. The API is available only while the owner's PC and Docker services are running. `PROGRESS.md` records that `/api/health` returned HTTP 200 through Pages and Funnel after a full PC restart; direct-origin rejection and live OpenWA linking remain pending.
 
-**The whole backend (API, scheduler, OpenWA) is one Node service on the VM.** Netlify Functions are not used in this project. This keeps the code simple and keeps all secrets on the VM.
+OpenWA is a separate local Docker service configured through the API's OpenWA settings. Do not treat the API container's volume as proof that the OpenWA session is persisted.
 
 ### 5.2 Free-tier map
 
 | Piece | Service | Notes |
 |---|---|---|
-| Frontend + single URL | Netlify free tier | Static build plus a proxy rewrite. Keep the build small |
-| Database | Neon Postgres free tier | Use the **pooled** connection string with `sslmode=require`. Compute scales to zero when idle, so the first query after a pause can be slow: add retry with backoff on connect |
-| Backend host | One always-free VM (Oracle Cloud Always Free ARM preferred; a home machine behind Cloudflare Tunnel is the fallback) | Plain `docker compose` by default. Coolify is optional and only if the VM has RAM to spare |
+| Frontend + single URL | Cloudflare Pages project `rss` | Serves the production build and the Pages Function proxy. |
+| Database | Neon PostgreSQL, Primary branch | Use the configured connection string. Restore-point branches may be used for recovery; validate before switching the API connection. |
+| Backend host | Owner's Windows PC | Fastify runs in Docker using `deploy/docker-compose.yml`; Tailscale Funnel exposes the API. |
 | Email | Hostinger mailbox (existing) over SMTP | Port 465 SSL or 587 STARTTLS |
-| WhatsApp | OpenWA on the VM | Session stored on a persistent Docker volume |
-| HTTPS for the VM | Caddy (automatic certificates) or Cloudflare Tunnel | Needs a subdomain such as `origin.example.com` that only Netlify uses |
+| WhatsApp | Separate local OpenWA Docker service | The API connects through its OpenWA settings; no live session is currently connected per `PROGRESS.md`. |
+| API proxy | Cloudflare Pages Function | Requires `ORIGIN_BASE` and `ORIGIN_SECRET`; forwards through Tailscale Funnel. |
 
-Free-tier limits change. In Phase 0, check the current limits of Netlify, Neon, and the VM provider, and write them into `DECISIONS.md` with the date. If a limit conflicts with the design, stop and ask.
+Use restore-point branches only for isolated recovery; validate before switching application connections. Hosting and live-verification status are recorded in `PROGRESS.md`.
 
-### 5.3 Netlify proxy rules (single URL)
+### 5.3 Cloudflare Pages API proxy
 
-In `netlify.toml`:
-
-```toml
-[[redirects]]
-  from = "/api/*"
-  to = "https://origin.example.com/api/:splat"
-  status = 200
-  force = true
-  headers = { X-Origin-Secret = "set-in-netlify-env-not-in-repo" }
-
-[[redirects]]
-  from = "/*"
-  to = "/index.html"
-  status = 200
-```
+`functions/api/[[path]].ts` forwards `/api/*` to `ORIGIN_BASE` and injects `X-Origin-Secret` from `ORIGIN_SECRET`.
 
 Rules:
-- The `/api/*` rule comes **before** the SPA fallback.
-- Never commit the real secret. Verify how Netlify supplies a secret header to a proxied request (environment variable substitution in `netlify.toml` is not guaranteed). If it cannot be done cleanly, fall back to restricting the VM firewall/Caddy to Netlify's published egress behaviour or to Cloudflare Access, and record the decision. Do not ship an open, unauthenticated origin.
-- The backend rejects any `/api/*` request lacking the correct `X-Origin-Secret`, except the public tokenized routes that must work without it only if they also arrive through Netlify (they do, because everything goes through the single URL).
+- Keep the API origin and secret in Cloudflare Pages and host-side environment settings; never commit them.
+- Do not claim direct-origin rejection is verified until the live check recorded in `PROGRESS.md` is complete.
 - Because the browser sees one site, cookies are same-site: use `httpOnly`, `Secure`, `SameSite=Lax`. No CORS configuration is needed. Do not enable wildcard CORS.
-- Netlify proxy requests are cut off after about 26 seconds (verify the current value). Therefore: every API call must finish quickly, and long work (fetching all feeds, sending a digest) runs as a background job and returns immediately with a job status the UI can poll.
+- Long work (fetching feeds, sending digests) runs as a background job and returns a job status the UI can poll.
 
 ### 5.4 Live updates without long connections
 
-Do **not** use Server-Sent Events or WebSockets through the Netlify proxy, because long-open connections will be cut. Instead:
+The dashboard uses polling rather than Server-Sent Events or WebSockets:
 
 - The dashboard polls `GET /api/dashboard/live` every 5 seconds (10 seconds when the tab is hidden, paused when offline).
 - Use `ETag` / `If-None-Match` so unchanged responses cost almost nothing (304).
 - Connection lights come from the same endpoint.
 - Keep the polling interval in one config constant so it can be tuned.
 
-### 5.5 Running Chromium for OpenWA on ARM
+### 5.5 OpenWA service
 
-The recommended free VM is ARM (aarch64). OpenWA drives headless Chromium, and the bundled Chrome download does not exist for Linux ARM. Therefore:
-
-- Base the backend image on `node:20-bookworm-slim` (multi-arch). Install system `chromium` with `apt`, and set the executable path through an environment variable (for example `CHROME_PATH=/usr/bin/chromium`) and `--no-sandbox` style flags that are safe inside a container.
-- Skip the Chromium download during `npm install` (set `PUPPETEER_SKIP_DOWNLOAD=true`).
-- Build and test the image on **arm64**. If the dev machine is x86, use `docker buildx` with `--platform linux/arm64`, and record the result.
-- Set a container memory limit (start with 1.5 GB) and a restart policy `unless-stopped`.
-- The WhatsApp session folder is a named volume. Losing it means rescanning the QR code.
+OpenWA runs in its own local Docker service, separate from the Fastify API container. Configure the API's OpenWA settings to connect to it. Persist and back up the OpenWA service's own session data; the API volume is not evidence that the OpenWA session is stored there. `PROGRESS.md` records that no live WhatsApp session is connected.
 
 ### 5.5b Backend and frontend stack (change only with a recorded reason)
 
@@ -209,7 +189,7 @@ The recommended free VM is ARM (aarch64). OpenWA drives headless Chromium, and t
 | RSS parsing | `rss-parser` with custom timeout and user agent |
 | Scheduler | `node-cron` plus a DB-backed job table so jobs survive restarts |
 | Email | `nodemailer` over Hostinger SMTP |
-| WhatsApp | OpenWA (`@open-wa/wa-automate`) behind an adapter interface |
+| WhatsApp | OpenWA socket client behind an adapter interface; OpenWA runs as a separate local Docker service |
 | Auth | Argon2id password hashing, signed JWT in an httpOnly cookie, hashed OTP table with expiry |
 | Tests | Vitest (unit and API), Playwright (UI smoke) |
 | Timezone | Store UTC; display and schedule in `Asia/Kolkata` by default (configurable) |
@@ -217,19 +197,20 @@ The recommended free VM is ARM (aarch64). OpenWA drives headless Chromium, and t
 ### 5.6 Repo layout
 
 ```
-/apps/web        React app (Netlify)
-/apps/api        Fastify backend + scheduler + OpenWA (Docker, VM)
+/apps/web        React production build (Cloudflare Pages project "rss")
+/functions/api   Cloudflare Pages API proxy
+/apps/api        Fastify backend + scheduler (Docker on owner's Windows PC)
 /packages/shared zod schemas and shared types
-/deploy          docker-compose.yml, Caddyfile, backup scripts
+/deploy          docker-compose.yml and backup scripts
 /docs            requirements, phase reports, runbook
-netlify.toml  .env.example  AGENTS.md  PROGRESS.md
+netlify.toml (historical)  .env.example  AGENTS.md  PROGRESS.md
 ```
 
 ### 5.7 Staying inside the free database limits
 
-Neon's free tier has a small storage cap. Because the app keeps only headlines, short summaries, and links, it will fit, but only if old data is pruned. Build this in Phase 2 and Phase 5:
+Neon's free tier has a small storage cap. The current configurable retention policy is:
 
-- Nightly **retention job**: delete `news_items` older than 90 days (configurable) and `deliveries` older than 180 days. Keep it a setting.
+- Nightly **retention job**: delete `news_items` older than 30 days and `deliveries` older than 180 days.
 - Index only what is needed. Avoid storing duplicate text.
 - Add a `/api/health` field showing approximate database size, and show a warning in Settings when it passes 70% of the known cap.
 
@@ -414,20 +395,21 @@ Each phase lists **Build** (tasks, in order) and **Acceptance criteria** (what t
 ### PHASE 7: Hardening, Deployment, and Handover
 
 **Build**
-1. Security review: input validation everywhere, secure cookies, CSRF protection, security headers (helmet), `npm audit`, log scrubbing, encrypted secrets at rest, and a check that the origin refuses direct traffic that bypasses Netlify.
+1. Security review: input validation everywhere, secure cookies, CSRF protection, security headers (helmet), `npm audit`, log scrubbing, encrypted secrets at rest, and a check that the origin refuses direct traffic that bypasses the Cloudflare Pages proxy.
 2. Performance: database indexes (links, published_at, category, status), query review, pagination limits, and confirmation that every API route answers well under the proxy time limit.
 3. Observability: structured logs and `/api/health` with component status.
-4. **Backups (free):** a scheduled script that runs `pg_dump` of Neon to a compressed file kept on the VM (last 7), and a weekly archive of the OpenWA session volume. Document how to restore both.
+4. **Backups:** a scheduled script that runs `pg_dump` of Neon to a compressed file (last 7), and a weekly archive of the OpenWA service's session data. Document how to restore both.
 5. **Deploy:**
-   - Netlify: build command, publish directory, environment variables, the `/api/*` rewrite, custom domain.
-   - VM: Docker and Caddy (or Cloudflare Tunnel), firewall allowing only 80/443 (and SSH from your IP), the persistent volume, environment variables, `restart: unless-stopped`. Note that some free VM providers can reclaim idle instances; document how to keep the instance active and how to recover.
+   - Cloudflare Pages project `rss`: production build, environment variables, Pages Function proxy, and custom domain.
+   - Owner's Windows PC: Fastify API in Docker using `deploy/docker-compose.yml`, exposed through Tailscale Funnel.
+   - OpenWA: separate local Docker service configured through API settings; document session placement and recovery.
 6. Documentation: `README.md`, `docs/RUNBOOK.md` (deploy, rotate secrets, relink WhatsApp, fix a stuck queue, restore backups, what to do when Neon is asleep or over its limit), and `docs/USER_GUIDE.md` (plain language, per module, for non-technical staff).
 7. Final regression: run the full test suite and produce a requirements traceability table mapping **every line of the requirements docx** to a feature, a test, and a status.
 
 **Acceptance criteria**
 - The traceability table shows every requirement as Done, or Deferred with a human-approved reason.
 - `npm audit` shows no high or critical issues (or each is documented).
-- A fresh deploy from the docs alone works on a clean VM and a clean Netlify site, and the app is reachable on the single URL.
+- A fresh deploy from the docs alone works on the backend host and Cloudflare Pages project, and the app is reachable on the single URL.
 - A request sent directly to the origin without the secret is rejected.
 - Final tag `v1.0.0` is created after human approval.
 
@@ -441,7 +423,7 @@ Each phase lists **Build** (tasks, in order) and **Acceptance criteria** (what t
 - WhatsApp and email digests go only to consenting recipients, with STOP and Unsubscribe working.
 - The Delivery Log is colour-coded, filterable, exportable, and failed rows can be resent.
 - Both connection lights are real and update live.
-- The app is reachable on a single Netlify URL, with the backend on a free always-on VM and data in Neon.
+- The app is reachable through Cloudflare Pages project `rss`, with the API on the owner's Windows PC through Tailscale Funnel and data on Neon Primary.
 - Everything runs on free tiers, with backups and a retention job in place.
 - Docs and tests are complete and the traceability table is finished.
 
@@ -452,7 +434,7 @@ Each phase lists **Build** (tasks, in order) and **Acceptance criteria** (what t
 | # | Ambiguity | Default |
 |---|---|---|
 | 1 | "1 master user alone" but "master user can add members" | One master account only; members are limited accounts created by the master |
-| 2 | Netlify cannot run OpenWA or schedulers | Netlify serves the frontend and proxies `/api/*`; the whole backend runs on a free always-on VM |
+| 2 | Single public URL and background services | Cloudflare Pages project `rss` serves the frontend and proxies `/api/*`; Fastify runs in Docker on the owner's Windows PC through Tailscale Funnel, with OpenWA in a separate local Docker service |
 | 3 | Admin email and sender mailbox are "to be added" | Read from environment variables and Settings; never hard-coded |
 | 4 | "Alerts and Schedule" has no detail | Digest rules plus instant alerts for important items (Phase 4) |
 | 5 | Member permissions not defined | See Phase 6, item 3 |
@@ -462,9 +444,9 @@ Each phase lists **Build** (tasks, in order) and **Acceptance criteria** (what t
 | 9 | Region field on sources | Free text; used as an extra match when mode is Specific Topics |
 | 10 | Consent proof | Master confirms with a note and date per recipient |
 | 11 | OpenWA is an unofficial WhatsApp client | Throttle sends, message only consenting contacts, document the account-ban risk, and keep an adapter interface so the official WhatsApp Business API can replace it later |
-| 12 | Live updates | Short polling with ETag instead of SSE because of the Netlify proxy time limit |
-| 13 | Free database storage is limited | Retention: 90 days of news, 180 days of delivery logs, configurable |
-| 14 | VM provider not chosen | Oracle Cloud Always Free ARM; fallback is a home machine behind Cloudflare Tunnel |
+| 12 | Live updates | Short polling with ETag; this is the current dashboard design |
+| 13 | Free database storage is limited | Retention: 30 days of news, 180 days of delivery logs, configurable |
+| 14 | Backend host | Owner's Windows PC, Docker Compose, and Tailscale Funnel; no fallback host is currently documented |
 
 ---
 
@@ -475,8 +457,8 @@ Each phase lists **Build** (tasks, in order) and **Acceptance criteria** (what t
 - Never store full article content.
 - Never send to a recipient whose consent is not `granted`.
 - Never commit credentials, WhatsApp session folders, or `.env` files.
-- Never run OpenWA or the scheduler on Netlify.
-- Never leave the VM origin open to direct, unauthenticated traffic.
+- Keep OpenWA in its separate local Docker service and keep the API origin protected by the origin secret.
+- Never leave the API origin open to direct, unauthenticated traffic.
 - Never add a paid service without approval.
 - Never mark something done that you did not actually run and verify.
 - Never weaken or delete a test to turn a check green.
