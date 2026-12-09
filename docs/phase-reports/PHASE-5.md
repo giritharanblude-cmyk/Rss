@@ -42,8 +42,12 @@ The production web build reports an 840.98 kB minified JavaScript chunk (200.96 
 ## Acceptance evidence
 
 - Delivery services, templates, retries, and scheduler: `apps/api/src/delivery/`.
-- Durable repositories and idempotency migration: `apps/api/src/repositories/postgres-deliveries.ts`, `apps/api/drizzle/0002_delivery_idempotency.sql`, and `apps/api/drizzle/meta/0002_snapshot.json`.
+- Durable repositories and initial idempotency migration: `apps/api/src/repositories/postgres-deliveries.ts`, `apps/api/drizzle/0002_delivery_idempotency.sql`, and `apps/api/drizzle/meta/0002_snapshot.json`. This is a historical migration; the current Drizzle head at main `151474c` is `0016_dashboard_notes`.
 - Settings and delivery endpoints: `apps/api/src/routes/settings.ts` and `apps/api/src/routes/deliveries.ts`.
 - Delivery Log, Settings, and Send now UI: `apps/web/src/pages/DeliveryLogPage.tsx`, `apps/web/src/pages/SettingsPage.tsx`, and `apps/web/src/pages/NewsFeedPage.tsx`.
 - API acceptance coverage: `apps/api/src/delivery.test.ts`.
 - Web acceptance coverage: `apps/web/src/pages/DeliverySettingsPages.test.tsx` and `apps/web/src/pages/NewsFeedPage.test.tsx`.
+
+## Current status at main `151474c`
+
+Later merged work adds a sender reconnect watchdog with bounded backoff and QR-required pause (`apps/api/src/delivery/connections.test.ts`), optional no-news notices with idempotent enqueue/restart coverage, and owner-scoped delivery-log listings/exports (`apps/api/src/delivery.test.ts`). These features are locally implemented and tested. OpenWA is still not connected to a live account. The API container's `openwa_session` volume does not establish that the separately hosted OpenWA process uses that storage; host access, persistence, and recovery remain to be verified.

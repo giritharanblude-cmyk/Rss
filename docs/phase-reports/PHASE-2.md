@@ -6,11 +6,11 @@ Gate mode: MANUAL
 ## What was built
 
 - Shared source input/response schemas and the seven news categories.
-- Authenticated source listing and master-only source create, edit, pause, delete, and feed-test API routes.
+- Authenticated source listing and owner-scoped source create, edit, pause, and delete routes; feed-test routes remain master-only. Later owner-scope changes are included in current main.
 - Sources UI with HTTP(S) URL and interval validation, topic/region filters, source actions, and asynchronous feed-test status polling.
 - RSS and Atom fetching with per-source intervals, a 10-second timeout, three attempts with exponential backoff, conditional ETag/Last-Modified requests, and isolated source failures.
 - Summary normalization, HTML removal, word-boundary clamping, whole-phrase category rules, Specific Topics/region filtering, normalized-link and headline deduplication, and earliest-item canonical handling.
-- Scheduled feed fetching and retention; feed-test requests are persisted in the existing `jobs` table and processed by a background worker with expiring claims.
+- Scheduled feed fetching and retention (30 days for news; 180 days for delivery records); feed-test requests are persisted in the existing `jobs` table and processed by a background worker with expiring claims.
 - Tests and fixture feeds covering RSS/Atom, categories, filtering, normalization, deduplication, broken feeds, route authorization, the Sources form, retention, and the absence of an article-body field.
 
 ## How to run
@@ -51,3 +51,7 @@ The API requires the existing `DATABASE_URL` configuration for PostgreSQL-backed
 - RSS/Atom fixtures: `apps/api/src/rss/fixtures/sample.rss` and `sample.atom`.
 - Source form validation: `apps/web/src/pages/SourcesPage.test.tsx`.
 - Database schema contains no article-body column: assertion against `apps/api/src/db/schema.ts` in `rss.test.ts`.
+
+## Current status at main `151474c`
+
+Source CRUD is owner-scoped; tests cover member-owned sources and reject cross-owner updates/deletes (`apps/api/src/sources.test.ts`). Retention defaults are 30 days for news and 180 days for delivery records (`apps/api/src/rss.test.ts`). PostgreSQL/Neon integration and live feed verification remain pending; this report's acceptance tests used fixtures and mocked fetch responses.
