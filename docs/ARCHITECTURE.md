@@ -1,26 +1,24 @@
 # Architecture
 
-Healthcare RSS News Reader. One public URL, a static React app on Cloudflare Pages, and a Node API on the owner's PC exposed through Tailscale Funnel. The database is Neon Postgres.
+Healthcare RSS News Reader. Cloudflare Pages project `rss` serves the production React build. A Fastify API runs in Docker on the owner's Windows PC and is exposed through Tailscale Funnel. PostgreSQL is on the Neon Primary branch.
 
 ## One public URL and external services
 
 ```
-Browser ──► https://news.example.com   (Cloudflare Pages)
+Browser ──► Cloudflare Pages project "rss"
                  │ static React app
                  │ /api/*  ── Pages Function ──►  Tailscale Funnel
                  │                                   │
                  │                                   ▼
-                 │                              Owner PC / Node API
-                 │                                   ├─ REST API
-                 │                                   ├─ Scheduler (RSS fetch, digests, retries)
-                 │                                   ├─ OpenWA socket adapter (external service)
-                 │                                   └─ SMTP client (Hostinger)
-                 │                                          │
-                 │                                          ▼
-                 │                                   Neon Postgres (free tier)
+                 │                              Owner Windows PC
+                 │                                   └─ Fastify API (Docker)
+                 │                                        ├─ Scheduler
+                 │                                        ├─ OpenWA settings ──► Local OpenWA Docker service
+                 │                                        ├─ SMTP client
+                 │                                        └─ Neon PostgreSQL (Primary)
 ```
 
-The browser only ever sees the Pages URL. The Pages Function forwards `/api/*` to `ORIGIN_BASE` and adds `ORIGIN_SECRET`; the current operational path uses Tailscale Funnel to reach the owner's PC. The database, mailbox, and origin host are not exposed in the browser.
+The browser only ever sees the Pages URL. The Pages Function forwards `/api/*` to `ORIGIN_BASE` and adds the `X-Origin-Secret` header from `ORIGIN_SECRET`; the current path uses Tailscale Funnel to reach the owner's PC. The database, mailbox, and origin host are not exposed in the browser.
 
 Why the split:
 
@@ -28,18 +26,18 @@ Why the split:
 - OpenWA must hold a persistent WhatsApp Web session.
 - The scheduler must fire on a timer.
 - The backend currently runs on the owner's PC and is available only while that PC is on. Funnel and Pages configuration are external operational setup, not provisioned by this repository.
-- The OpenWA adapter is implemented, but no live OpenWA session is connected. The socket service is separate; the API container's named volume does not establish where the external service stores its session.
+- OpenWA runs as a separate local Docker service and is configured through the API's OpenWA settings. `PROGRESS.md` records that no WhatsApp session is currently connected. Session persistence and backup must be configured for the OpenWA service itself; an API-container volume does not establish its session storage.
 
 ## Free-tier map
 
 | Piece | Service | Notes |
 |---|---|---|
-| Frontend + single URL | Cloudflare Pages | Static build plus `functions/api/[[path]].ts` proxy function. |
-| Database | Neon Postgres free tier | Pooled connection string with `sslmode=require`. Compute scales to zero; retry with backoff on connect. |
-| Backend host | Owner PC, reached through Tailscale Funnel | PC availability is a runtime dependency; Funnel setup is external to the repository. |
+| Frontend + single URL | Cloudflare Pages project `rss` | Serves the production build plus `functions/api/[[path]].ts` proxy function. |
+| Database | Neon PostgreSQL, Primary branch | Use the configured connection string. Restore-point branches may be used for recovery; validate before switching the API connection. |
+| Backend host | Owner's Windows PC, using Docker Compose | The API runs from `deploy/docker-compose.yml`; PC availability is a runtime dependency. |
 | Email | Hostinger mailbox over SMTP | Port 465 SSL or 587 STARTTLS. |
-| WhatsApp | OpenWA socket service | Adapter exists; live connection and external session persistence are unverified. |
-| API proxy | Cloudflare Pages Function | Requires `ORIGIN_BASE` and `ORIGIN_SECRET`; forwards the API request to the Funnel origin. |
+| WhatsApp | Separate local OpenWA Docker service | The API connects through its OpenWA settings; no live session is connected per `PROGRESS.md`. |
+| API proxy | Cloudflare Pages Function | Requires `ORIGIN_BASE` and `ORIGIN_SECRET`; forwards the API request to the Funnel origin and adds the origin-secret header. |
 
 Netlify configuration is retained as historical scaffolding, not the current hosting description. Verified limits and their implications are recorded in `DECISIONS.md`.
 
@@ -66,10 +64,10 @@ The application uses polling rather than Server-Sent Events or WebSockets.
 
 ## OpenWA service and session
 
-- The API connects to a separately hosted OpenWA socket service using `OPENWA_SOCKET_URL` and `OPENWA_API_KEY`.
-- The app reports socket/session connectivity but does not render the QR code or provision a linked account; scan and manage the session on the OpenWA host.
-- OpenWA is not connected to a live account in the audited main snapshot.
-- Session storage, host access restrictions, backup, restore, and migration are external operational requirements and remain unverified. The named volume in `deploy/docker-compose.yml` is mounted into the API container and does not prove that the separate OpenWA service uses it.
+- OpenWA runs in a separate local Docker service. Configure the API's OpenWA settings to connect to that service.
+- The app reports socket/session connectivity but does not render the QR code; scan and manage the session using the OpenWA service.
+- `PROGRESS.md` records that OpenWA is not connected to a live account. Session persistence, access restrictions, backup, restore, and migration still need confirmation.
+- The named volume in `deploy/docker-compose.yml` is mounted into the API container; it is not evidence that the OpenWA service's own session is persisted.
 
 ## Stack
 
@@ -89,9 +87,9 @@ The application uses polling rather than Server-Sent Events or WebSockets.
 ## Repo layout
 
 ```
-/apps/web        React app (Cloudflare Pages)
+/apps/web        React production build (Cloudflare Pages project "rss")
 /functions/api   Cloudflare Pages API proxy
-/apps/api        Fastify backend + scheduler + OpenWA socket adapter
+/apps/api        Fastify backend + scheduler (Docker on owner Windows PC)
 /packages/shared zod schemas and shared types
 /deploy          docker-compose.yml and backup scripts
 /docs            requirements, phase reports, runbook
@@ -106,7 +104,7 @@ netlify.toml     historical scaffolding; .env.example, AGENTS.md, PROGRESS.md
 
 ## Data model
 
-Created in Phase 1 and extended by migrations. The current Drizzle migration head at main `151474c` is `0016_dashboard_notes`; references to `0000`–`0002` in early phase reports describe historical migrations.
+Created in Phase 1 and extended by migrations. The current Drizzle migration head on main is `0016_dashboard_notes`; references to `0000`–`0002` in early phase reports describe historical migrations.
 
 - `users` (id, name, password_hash, role: `master` | `member`, email, created_at, disabled, dashboard_theme, dashboard_notes)
 - `otp_codes` (id, user_id, purpose: `login` | `password_change`, code_hash, expires_at, attempts, used_at)

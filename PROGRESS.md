@@ -47,7 +47,7 @@ The following features are locally implemented and tested in the merged main tre
 - [x] Delivery log listings and exports scoped to the signed-in owner (`apps/api/src/delivery.test.ts`).
 - [x] Personal dashboard redesign, charts, favorites, sorting/export, color settings, and private notes (`apps/web/src/pages/HomePage.test.tsx`, `apps/api/src/dashboard.test.ts`).
 - [x] Cloudflare Pages API proxy code and a manually verified Pages-to-Tailscale-Funnel health path. Funnel provisioning is external to this repository; retain the live check as operational evidence, not an automated test.
-- [ ] OpenWA host/session placement, access restrictions, persistence, backup/recovery, and live account linking still need confirmation. `deploy/docker-compose.yml` mounts a volume into the API container, but does not prove that the separately hosted OpenWA process uses it.
+- [ ] OpenWA session persistence, access restrictions, backup/recovery, and live account linking still need confirmation. OpenWA runs as a separate local Docker service configured through the API's OpenWA settings; the API container's volume does not prove the OpenWA service's session is persisted.
 
 ## Phase 0: Discovery, Foundation, and Free-Stack Proof
 
