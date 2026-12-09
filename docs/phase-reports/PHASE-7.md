@@ -33,6 +33,8 @@ Full gate run on Node `20.19.5` after implementation commits through `fd669d0`:
 
 The Playwright suite uses fixed API fixtures and is not evidence of live API/provider integration. The disposable restore proves local archive tooling only, not a live Neon restore or installed production backup schedule.
 
+This is the historical full-gate result. Later features merged through main `151474c` have focused implementation tests, but this report does not claim that a new full gate was run for that merged snapshot.
+
 ## Approved Deferred items
 
 The user approved the following nine live-account requirement groups as **Deferred**, not completed. Each has a reason, prerequisite, and verification criterion in `docs/requirements/TRACEABILITY.md`:
@@ -58,18 +60,18 @@ The two human-approved performance deferrals are also still open and are not rep
 
 The user also accepted **Code Complete, Deploy Pending** as a development milestone. The nine live-account groups remain Deferred and their actual verification is outstanding.
 
-R129, Netlify hosting, is a separate approved Deferred requirement (in addition to the nine live-account groups above). Its reason is “needs live Netlify account; verify before deploy”; prerequisite: provisioned site, environment access, domain/DNS, and deployed API origin; verification: confirm HTTPS, the public app/API proxy, and rejection of direct-origin requests without the secret.
+R129 is a separate approved Deferred hosting requirement; its source text names Netlify, while the current implementation uses Cloudflare Pages and a Tailscale Funnel origin. Verify the active Pages project, domain/HTTPS, public API proxy, and rejection of direct-origin requests before treating deployment as complete.
 
 ## Outstanding deployment and release blockers
 
-- Direct-origin bypass verification (`7.1.9`) and live Netlify/Neon latency verification (`7.2.6`) have not been performed.
-- Backup jobs have not been installed, scheduled, or verified on the real VM and Neon host (`7.4.4`).
-- No production Netlify site/domain/HTTPS configuration or production VM/firewall/persistent-volume deployment has been completed (`7.5.4`–`7.5.5`).
+- Direct-origin bypass verification (`7.1.9`) and live Cloudflare Pages/Tailscale Funnel/Neon latency verification (`7.2.6`) have not been performed.
+- Backup jobs have not been installed, scheduled, or verified on the backend host and Neon (`7.4.4`).
+- The current-host runbook, fresh production Cloudflare Pages project/domain/HTTPS verification, and backend-host/fallback setup have not been completed (`7.5.3`–`7.5.5`).
 - Live production credentials and secrets for Neon, SMTP, OpenWA, JWT, settings encryption, and origin protection remain prerequisites (`7.5.6`).
-- A fresh deployment from the documentation on a clean VM and clean Netlify site remains unverified (`7.7.4`).
+- A fresh deployment from the documentation on a clean backend host and Cloudflare Pages project remains unverified (`7.7.4`).
 - The encryption backfill has not been run against a copy of the production database (`7.8.1`), and production key custody/recovery has not been established (`7.8.4`).
 - The live-account requirements listed above still require their stated prerequisites and checks. The local mocked Playwright/API tests do not satisfy them.
-- Local buildable work still open includes route benchmarking (`7.2.4`) and the plain-language user guide (`7.6.3`).
+- Local buildable work still open includes route benchmarking (`7.2.4`), updating the runbook for the current host (`7.5.3`), and the plain-language user guide (`7.6.3`).
 - Release tag `v1.0.0` was not created and remains gated on final human approval (`7.7.5`).
 
 ## Git and gate state

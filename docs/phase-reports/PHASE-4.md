@@ -39,4 +39,8 @@ The production web build reports an 827.93 kB minified JavaScript chunk (198.80 
 - Recipient contact validation, consent notes, role permissions, public topic updates/unsubscribe, and digest/instant preview exclusions and caps: `apps/api/src/recipients.test.ts`.
 - Consent UI, grouped preview UI, public topic management, and unsubscribe: `apps/web/src/pages/Phase4Pages.test.tsx`.
 - PostgreSQL repository implementation: `apps/api/src/repositories/postgres-recipients.ts`.
-- Public token routes and master-only alert configuration: `apps/api/src/routes/recipients.ts`.
+- Public token routes and owner-scoped alert configuration: `apps/api/src/routes/recipients.ts`. Master-only member administration remains separate.
+
+## Current status at main `151474c`
+
+Alert rules support owner-validated per-rule source selection, reusable topic sets, and custom keyword categories. These features are locally implemented and tested (`apps/web/src/pages/AlertsPage.test.tsx`, `apps/api/src/recipients.test.ts`, `apps/api/src/topic-sets.test.ts`, `apps/api/src/keyword-categories.test.ts`). Real email/WhatsApp delivery remains unverified.

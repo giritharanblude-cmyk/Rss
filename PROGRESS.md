@@ -3,7 +3,9 @@
 Current phase: 7
 Gate mode: MANUAL
 Milestone decision: Code Complete, Deploy Pending (development milestone; not production approval)
-Last green commit: fd669d0
+Last full green gate: fd669d0 (full gate predates later merged features)
+Current audited main snapshot: 151474c (includes later feature-specific tests; this record update does not claim a new full gate)
+Current Drizzle migration head: 0016_dashboard_notes
 
 ## Stabilisation phases A-C (2026-11-11)
 
@@ -28,10 +30,24 @@ This is the current operational status; earlier phase notes below are retained a
 
 - The Pages Function depends on the Tailscale Funnel address and `ORIGIN_BASE`.
 - `PUBLIC_APP_ORIGIN` must match the active Pages deployment.
-- WhatsApp (OpenWA) is not connected; this is optional Phase D work.
+- The OpenWA adapter is locally implemented and tested, but no WhatsApp session is connected; live linking and sends remain pending.
 - The backend runs on the owner PC and is available only while that PC is on.
 - The master password was reset for the fresh database.
 - The `v1.0.0` tag has not been created, pending owner review.
+
+### Merged feature updates on main (audited at 151474c)
+
+The following features are locally implemented and tested in the merged main tree. These focused tests do not replace a new full gate or live-service verification.
+
+- [x] Sender reconnect watchdog with bounded backoff, QR-required pause, and recovery tests (`apps/api/src/delivery/connections.test.ts`).
+- [x] Optional no-news digest notice with idempotent enqueue and restart coverage (`apps/api/src/delivery.test.ts`).
+- [x] Per-rule source selection with owner validation and UI tests (`apps/web/src/pages/AlertsPage.test.tsx`, `apps/api/src/recipients.test.ts`).
+- [x] Retention defaults: 30 days for news and 180 days for delivery records (`apps/api/src/rss.test.ts`).
+- [x] Owner-scoped topic sets and custom keyword categories (`apps/api/src/topic-sets.test.ts`, `apps/api/src/keyword-categories.test.ts`).
+- [x] Delivery log listings and exports scoped to the signed-in owner (`apps/api/src/delivery.test.ts`).
+- [x] Personal dashboard redesign, charts, favorites, sorting/export, color settings, and private notes (`apps/web/src/pages/HomePage.test.tsx`, `apps/api/src/dashboard.test.ts`).
+- [x] Cloudflare Pages API proxy code and a manually verified Pages-to-Tailscale-Funnel health path. Funnel provisioning is external to this repository; retain the live check as operational evidence, not an automated test.
+- [ ] OpenWA host/session placement, access restrictions, persistence, backup/recovery, and live account linking still need confirmation. `deploy/docker-compose.yml` mounts a volume into the API container, but does not prove that the separately hosted OpenWA process uses it.
 
 ## Phase 0: Discovery, Foundation, and Free-Stack Proof
 
@@ -40,12 +56,12 @@ This is the current operational status; earlier phase notes below are retained a
 - [x] Write docs/ARCHITECTURE.md
 - [x] Record verified free-tier limits in DECISIONS.md
 - [x] Scaffold monorepo (workspaces, tsconfig, eslint, prettier, vitest, CI)
-- [x] Add netlify.toml, API Dockerfile, deploy/docker-compose.yml
+- [x] Add initial Netlify scaffolding (historical), API Dockerfile, and deploy/docker-compose.yml; current frontend/API proxy is Cloudflare Pages.
 - [x] Implement GET /api/health with passing test (verify: `npm test`, `docker compose up`, curl OK)
 - [x] Implement placeholder web page with passing test (`App.test.tsx`)
-- [x] Free-stack proof: Neon connect + trivial migration — documented "needs credentials"; `db:proof` ready (OPEN_QUESTIONS 15)
-- [x] Free-stack proof: arm64 image build (built `linux/arm64`, Chromium 156 launches `--version`)
-- [x] Headless Chromium render smoke — documented "needs real arm64 VM"; QEMU hangs locally (OPEN_QUESTIONS 20)
+- [ ] Free-stack proof: Neon connect + trivial migration — tooling is ready, but the proof was not run because credentials were unavailable (OPEN_QUESTIONS 15).
+- [x] Build the arm64 image and verify the Chromium binary version; this did not prove a headless page render.
+- [ ] Headless Chromium render smoke — blocked because QEMU hangs locally; needs a real arm64 VM (OPEN_QUESTIONS 20).
 - [x] Run gate checklist and write docs/phase-reports/PHASE-0.md
 
 ## Phase 1: Database and Authentication
@@ -65,7 +81,7 @@ This is the current operational status; earlier phase notes below are retained a
 - [x] Inspect existing schema, implement source/news repositories and API routes
 - [x] Implement RSS/Atom parsing, normalization, categorization, topic filtering, and deduplication
 - [x] Implement background feed fetching with timeout, retry, conditional requests, and isolated failures
-- [x] Implement retention job for old news and delivery rows
+- [x] Implement retention job: 30-day news and 180-day delivery rows.
 - [x] Add source management UI with validation, test-feed job, pause, edit, and delete
 - [x] Add fixtures and focused tests for RSS, Atom, filtering, categories, dedupe, failures, retention, and schema
 - [x] Run lint, typecheck, test, build, and focused format checks (full format check reports 16 untouched files)
@@ -107,13 +123,13 @@ Phase 4 approved on 2026-11-04: `APPROVED PHASE 4` for gate commit `2a3d33c`. Cl
 - [x] Run lint, typecheck, test, build, and Phase 5 acceptance checks
 - [x] Write `docs/phase-reports/PHASE-5.md` and stop at the manual gate
 
-Phase 5 approved on 2026-11-04: `APPROVED PHASE 5` for code commit `7552f5b`. The local database copy run was not performed, and the `contact:` prefix edge case is not fixed. Real Neon, SMTP, and WhatsApp verification remain blocked on credentials (items 15–17). The OpenWA socket client does not expose QR or linked-account status; scan QR on the external OpenWA service host and treat the app's status as socket connectivity only.
+Phase 5 approved on 2026-11-04: `APPROVED PHASE 5` for code commit `7552f5b`. The local database copy run was not performed. The `contact:` prefix edge case was fixed and tested later in Phase 7 (`7.8.2`); the production backfill remains pending. Real Neon, SMTP, and WhatsApp verification remain blocked on credentials (items 15–17). The OpenWA socket client does not expose QR data; scan QR on the external OpenWA service host and treat app status as socket connectivity only.
 
 ### Open Phase 5 items — WhatsApp session and contact data
 
-- **Confirm session storage placement:** Architecture says the OpenWA WhatsApp Web session is on the backend VM in a persistent Docker volume (`docs/ARCHITECTURE.md:35-38,85`), but Compose mounts `openwa_session:/data/openwa` into the API service while OpenWA is configured as a separate socket service (`deploy/docker-compose.yml:32-39`, `.env.example:38-39`). Verify the external OpenWA process actually uses persistent storage at that location; current configuration does not establish that.
-- **Document and restrict OpenWA access:** The API connects to the configured socket URL with `OPENWA_API_KEY` (`apps/api/src/delivery/openwa.ts:24-29`, `deploy/docker-compose.yml:32-33`). The external service retains the WhatsApp Web session (`docs/ARCHITECTURE.md:25,37`), but its host-level access policy and network restrictions are not specified here. Document who administers the host and restrict the socket to the API and authorized operators.
-- **Define session migration and recovery:** The session is stateful; losing its volume requires rescanning the QR code (`docs/ARCHITECTURE.md:85`). Document backup/restore and migration to a machine under our control, including transferring the persistent session and updating `OPENWA_SOCKET_URL`/`OPENWA_API_KEY` (`.env.example:38-39`); rescan if the session cannot be preserved.
+- **Confirm session storage placement:** Compose mounts `openwa_session:/data/openwa` into the API service, while OpenWA is configured as a separate socket service (`deploy/docker-compose.yml`, `.env.example`). Verify whether the external OpenWA process actually uses persistent storage; the current configuration does not establish that.
+- **Document and restrict OpenWA access:** The API connects to the configured socket URL with `OPENWA_API_KEY` (`apps/api/src/delivery/openwa.ts`, `deploy/docker-compose.yml`). The external service's host-level access policy and network restrictions are unspecified. Document who administers the host and restrict the socket to the API and authorized operators.
+- **Define session migration and recovery:** Document backup/restore and migration of the external session, including updating `OPENWA_SOCKET_URL` and `OPENWA_API_KEY`; rescan if the session cannot be preserved.
 - **Recipient contact encryption:** Phone numbers and email addresses are now encrypted at rest using the existing AES-256-GCM helper; repository reads decrypt them for application use. Implemented in `7552f5b`. Name, topics, consent note, and unsubscribe token remain ordinary database fields (`apps/api/src/db/schema.ts:118-127`).
 
 ### Phase 5b: Recipient contact encryption verification and key findings
@@ -121,9 +137,9 @@ Phase 5 approved on 2026-11-04: `APPROVED PHASE 5` for code commit `7552f5b`. Th
 - Commit `7552f5b` verification in a clean worktree: lint passed (exit 0), typecheck passed, 76 tests passed, build passed, and Playwright passed twice (2/2 runs).
 - `npm ci` warned that `cosmiconfig@10.0.1` expects Node `^22.18 || >=24`; this machine runs Node `20.19.5`.
 - Playwright does not require API environment variables: its webServer starts only the Vite web app (`apps/web/playwright.config.ts:10-14`) and the test intercepts and mocks `/api/**` (`apps/web/e2e/dashboard.e2e.ts:45-63`). Do not treat Playwright as an API startup or environment-variable check.
-- **Key management remains open:** Production `SETTINGS_ENCRYPTION_KEY` has not yet been provisioned. There is no documented key backup or rotation procedure and no re-encryption path for changing the key. Preserve the key securely and separately from database backups; do not rotate until a supported re-encryption procedure exists.
+- **Production key custody remains open:** The transactional rotation CLI and runbook procedure are implemented and tested (`7.8.3`), but the production `SETTINGS_ENCRYPTION_KEY` has not been provisioned and custody/recovery are not established. Store it separately from database backups and follow the documented backup-first rotation procedure.
 - Recipient phone/email filtering runs in application memory after decryption; these values cannot be searched with ordinary database ciphertext predicates. There are no database-level uniqueness checks on recipient phone or email.
-- **Before running the backfill on a copy:** it skips any non-null phone or email value prefixed `contact:` (`apps/api/src/db/migrate.ts:28-32`). Check for legacy plaintext values with that prefix on the copy run, because they would be skipped as though encrypted.
+- **Before running the backfill on a copy:** the `contact:` prefix handling was fixed in `7.8.2`; the migration now recognizes only the complete encrypted envelope. Still inspect and record legacy values during the required database-copy run.
 - **Open item:** The live database migration/backfill has not yet been run; verify it against a database copy before production.
 
 ## Phase 6: Settings, Roles, and UX Completion
@@ -133,7 +149,7 @@ Complete and approved on 2026-11-05.
 - [x] Audit existing Settings, member-management, role authorization, database-size health reporting, navigation, and shared UI states; record the member permissions decision in `DECISIONS.md`.
 - [x] Complete Settings as the single home for WhatsApp and Email connection controls, status, last-checked time, and the database-size warning when storage exceeds 70% of the known cap.
 - [x] Move master-only member management into Settings and support adding members, disabling members, and resetting access; keep the main navigation at six modules.
-- [x] Enforce role behavior: masters can perform all actions; members can use News Feed, view Delivery Log, and view Sources and Recipients read-only. (commit `7429253`)
+- [x] Enforce role behavior: member-owned Sources, Recipients, and Alert Rules are owner-scoped; Settings and member administration remain master-only. Marking news important remains master-only.
 - [x] Add shared loading skeletons and toasts, error/retry states, and destructive-action confirmations across the relevant pages. (commit `c915845`)
 - [x] Complete and verify the accessibility pass for keyboard navigation, labels, contrast, and non-color status cues (commit `3fd225f`): new Playwright test covers skip link, focus indicator, keyboard navigation, control labels, and word-based status cues; Lighthouse 12.8.2 scored 100 on all seven audited pages (see `docs/phase-reports/PHASE-6.md`).
 - [x] Add demo-data seed and clear commands for clearly marked sample sources, items, and recipients (commit `500f48f`), with canonical category values fixed in commit `3fd225f`.
@@ -186,16 +202,16 @@ Counts cover the task list below; acceptance criteria are gate checks and are no
 - [x] `7.1.6` buildable locally — Add log scrubbing so passwords, OTPs, cookies, JWTs, SMTP/OpenWA credentials, recipient contacts, and unsubscribe tokens never reach logs; add tests. (commit `57ac195`)
 - [x] `7.1.7` buildable locally — Confirm SMTP passwords and recipient contacts remain encrypted at rest and that no route returns secret values; extend tests. (verified on Node 20.19.5: lint/typecheck/test/build passed; API 74, web 17, shared 2)
 - [x] `7.1.8` buildable locally — Enforce the origin secret for API requests and test that browser login requests without it are rejected.
-- [ ] `7.1.9` needs human — Verify on the real deployed origin that direct traffic bypassing Netlify is refused.
+- [ ] `7.1.9` needs human — Verify on the deployed Cloudflare Pages/Tailscale Funnel path that direct traffic bypassing the proxy is refused.
 
 **7.2 Performance**
 
 - [ ] `7.2.1` buildable locally — Review and add missing indexes for links, `published_at`, category, and delivery status; ship a Drizzle migration plus snapshot. **Deferred by human approval; see `DECISIONS.md`.**
 - [x] `7.2.2` buildable locally — Review hot queries (feed, dashboard, deliveries, recipients) for full scans and N+1 patterns; fix and cover with tests. (PostgreSQL filters due sources and eligible recipients before loading rows; query regression tests; lint/typecheck/test/build verified on Node 20.19.5: API 78, web 17, shared 2)
 - [x] `7.2.3` buildable locally — Enforce and test pagination limits on every list endpoint. (Bounded and validated pagination for sources, recipients, members, and alert rules; regression-tested list page metadata and rejection of oversized page sizes across list routes; Node 20.19.5 lint/typecheck/test/build verified: API 80, web 17, shared 2)
-- [ ] `7.2.4` buildable locally — Benchmark every API route locally and record timings well under the Netlify proxy time limit.
+- [ ] `7.2.4` buildable locally — Benchmark every API route locally and record timings for the current Cloudflare Pages/Tailscale Funnel path.
 - [ ] `7.2.5` buildable locally — Reduce the deferred 848 kB web bundle via route-level code splitting and re-check the Vite size warning. **Deferred by human approval; see `DECISIONS.md`.**
-- [ ] `7.2.6` needs human — Confirm response times under the real Netlify proxy and against live Neon latency.
+- [ ] `7.2.6` needs human — Confirm response times through the deployed Cloudflare Pages/Tailscale Funnel path and against live Neon latency.
 
 **7.3 Observability**
 
@@ -207,15 +223,15 @@ Counts cover the task list below; acceptance criteria are gate checks and are no
 - [x] `7.4.1` buildable locally — Add a compressed `pg_dump` backup script with seven-file retention, failure logging, and a dry-run retention test.
 - [x] `7.4.2` buildable locally — Write a weekly OpenWA session-volume archive script with rotation. (Added compressed OpenWA session archives, seven-archive retention, safe dry-run, and empty-volume guard; documented weekly host scheduling; archive/rotation regression tests; lint/typecheck/test/build verified on Node 20.19.5: API 84, web 17, shared 2)
 - [x] `7.4.3` buildable locally — Document restore steps for both database and OpenWA session archives, and test the restore against a disposable database. (Runbook documents isolated PostgreSQL restore and staged OpenWA recovery/rollback; verified a PostgreSQL 18 custom dump restored into a disposable database with fixture data intact, plus OpenWA archive extraction in regression test; lint/typecheck/test/build verified on Node 20.19.5: API 84, web 17, shared 2)
-- [ ] `7.4.4` needs human — Install, schedule, and verify both backup jobs on the real VM and Neon host.
+- [ ] `7.4.4` needs human — Install, schedule, and verify both backup jobs on the backend host and Neon.
 
 **7.5 Deploy**
 
-- [x] `7.5.1` buildable locally — Configure `netlify.toml` build/publish/SPA/API routes and inject the origin secret at the edge; `.env.example` lists required variables.
+- [x] `7.5.1` buildable locally — Implement the Cloudflare Pages API proxy in `functions/api/[[path]].ts`; it forwards to `ORIGIN_BASE` and injects `ORIGIN_SECRET`. Netlify files are historical scaffolding.
 - [x] `7.5.2` buildable locally — Bind the API to loopback, require production secrets, add a health check, and validate Docker Compose.
-- [x] `7.5.3` buildable locally — Document firewall rules (80/443 plus SSH from a single IP), idle-reclaim limits, and recovery after reclaim in `docs/RUNBOOK.md`.
-- [ ] `7.5.4` needs human — Create the Netlify site, set environment variables, attach the custom domain, and confirm HTTPS.
-- [ ] `7.5.5` needs human — Provision the Oracle Cloud Always Free VM (or fallback host), apply firewall rules, mount the persistent volume, and start the stack.
+- [ ] `7.5.3` buildable locally — Update the runbook for the owner-PC/Tailscale Funnel deployment, host access, power/restart behavior, OpenWA session placement, and recovery; remove obsolete VM idle-reclaim instructions.
+- [ ] `7.5.4` needs human — Verify the Cloudflare Pages project, environment variables, custom domain, and HTTPS on the active deployment.
+- [ ] `7.5.5` needs human — Verify the owner-PC backend host stays available as required and document/provision an approved fallback host if needed.
 - [ ] `7.5.6` needs human — Supply live Neon, SMTP, OpenWA, `JWT_SECRET`, `SETTINGS_ENCRYPTION_KEY`, and `ORIGIN_SECRET` credentials.
 
 **7.6 Documentation**
@@ -229,7 +245,7 @@ Counts cover the task list below; acceptance criteria are gate checks and are no
 - [x] `7.7.1` buildable locally — Run lint, typecheck, tests, build, and Playwright; record evidence. (Final full gate on Node 20.19.5: lint/typecheck/test/build/Playwright exit 0; API 86, web 17, shared 2; Playwright 2 passed)
 - [x] `7.7.2` buildable locally — Map all 129 non-empty source paragraphs to a feature, test/evidence, and status in `docs/requirements/TRACEABILITY.md`.
 - [x] `7.7.3` needs human — Approve every requirement marked Deferred and provide the reason recorded in the table. (Nine live-account requirement groups and the two performance deferrals are human-approved as Deferred, not completed; prerequisites and verification criteria are recorded in `docs/requirements/TRACEABILITY.md` and the Phase 7 report.)
-- [ ] `7.7.4` needs human — Perform the fresh-deploy check on a clean VM and a clean Netlify site from the docs alone.
+- [ ] `7.7.4` needs human — Perform the fresh-deploy check on a clean backend host and Cloudflare Pages project from the docs alone.
 - [ ] `7.7.5` needs human — Create tag `v1.0.0` after final approval.
 
 **7.8 Data migration and key management (Phase 5 follow-ups)**
@@ -245,7 +261,7 @@ Acceptance criteria are verified at the phase gate; they are gate checks, not ta
 
 - [x] Traceability table lists every requirement as Done, or Deferred with a human-approved reason. (All Deferred items have human approval plus reason, prerequisite, and verification criteria; live verification remains open.)
 - [x] `npm audit` shows no high or critical issues, or each is documented. (2026-11-05 audit: 16 moderate, 0 high, 0 critical; moderate advisories documented in `docs/phase-reports/PHASE-7.md`.)
-- [ ] A fresh deploy from the docs alone works on a clean VM and a clean Netlify site, and the app is reachable on the single URL.
+- [ ] A fresh deploy from the docs alone works on a clean backend host and Cloudflare Pages project, and the app is reachable on the single URL.
 - [ ] A request sent directly to the origin without the secret is rejected.
 - [ ] Final tag `v1.0.0` is created after human approval.
 - [x] Lint, typecheck, tests, build, and Playwright pass and the phase report records evidence. (Final full gate on Node 20.19.5: all exit 0; API 86, web 17, shared 2; Playwright 2 passed.)
@@ -253,8 +269,8 @@ Acceptance criteria are verified at the phase gate; they are gate checks, not ta
 
 ### Deferred requirements and outstanding blockers
 
-- Nine live-account requirement groups remain **Deferred**, not completed; their approval, reason, prerequisite, and verification criteria are in `docs/requirements/TRACEABILITY.md`. R129 is a separately approved Deferred Netlify requirement with its exact reason and verification criteria in the Phase 7 report and traceability entry. The required live SMTP, OpenWA, Netlify, and production-origin checks are not complete.
+- Nine live-account requirement groups remain **Deferred**, not completed; their approval, reason, prerequisite, and verification criteria are in `docs/requirements/TRACEABILITY.md`. R129 is a separately approved hosting requirement whose source text names Netlify; the current code uses Cloudflare Pages. Fresh-deploy, domain, and direct-origin checks remain open.
 - `7.2.1` extra database indexes and `7.2.5` route-level bundle splitting remain approved, scope-based deferrals; they are not represented as delivered.
-- Remaining local build work: `7.2.4` route benchmarks and `7.6.3` plain-language user guide.
-- Remaining deployment/production blockers: `7.1.9` direct-origin bypass verification; `7.2.6` live Netlify/Neon latency; `7.4.4` install and verify scheduled backups on the real VM/Neon host; `7.5.4` create/configure Netlify, domain, and HTTPS; `7.5.5` provision the VM, firewall, persistent storage, and stack; `7.5.6` provision production Neon/SMTP/OpenWA and application secrets; `7.7.4` fresh deploy from docs on clean VM/Netlify; `7.8.1` encryption backfill on a production database copy; and `7.8.4` production encryption-key custody and recovery.
+- Remaining local build work: `7.2.4` route benchmarks, `7.5.3` current-host runbook, and `7.6.3` plain-language user guide.
+- Remaining deployment/production blockers: `7.1.9` direct-origin bypass verification; `7.2.6` live Pages/Funnel/Neon latency; `7.4.4` install and verify scheduled backups on the backend host/Neon; `7.5.3` document current-host operation and recovery; `7.5.4` verify Cloudflare Pages, domain, and HTTPS; `7.5.5` verify the backend host and any approved fallback; `7.5.6` provision production Neon/SMTP/OpenWA and application secrets; `7.7.4` fresh deploy from docs on a clean backend host/Pages project; `7.8.1` encryption backfill on a production database copy; and `7.8.4` production encryption-key custody and recovery.
 - `7.7.5` release tag `v1.0.0` is intentionally not created; it remains gated on final human approval. Phase 7 remains open and deployment approval has not been granted.

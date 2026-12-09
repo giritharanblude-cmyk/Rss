@@ -51,3 +51,7 @@ The production web build reports an 806.21 kB minified JavaScript chunk (194.76 
 - Poll-driven dashboard updates, six navigation entries, and mobile/desktop overflow checks: `apps/web/e2e/dashboard.e2e.ts`.
 - Polling intervals and offline pause: `apps/web/src/pages/HomePage.tsx`.
 - Feed items expose only headline, summary, source, category, dates, and link; duplicate rows are excluded by `apps/api/src/repositories/postgres-dashboard.ts`.
+
+## Current status at main `151474c`
+
+The dashboard has since been redesigned with personal summary/activity views, charts, favorites, sorting/export, saved colors, and private notes. These features are locally implemented and tested (`apps/web/src/pages/HomePage.test.tsx`, `apps/web/src/components/DashboardCharts.test.tsx`, `apps/api/src/dashboard.test.ts`). Historical Phase 3 browser tests use mocked API responses; live data/provider verification remains pending.

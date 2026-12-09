@@ -11,7 +11,7 @@ Gate mode: MANUAL
 - Tooling: TypeScript strict (`tsconfig.base.json`), ESLint 10 flat config, Prettier, Vitest (+ Testing Library/jsdom), GitHub Actions CI (`lint`, `typecheck`, `test`, `build`).
 - `GET /api/health` returning a zod-validated payload, with an API test and unit test for the schema.
 - Placeholder web page with a Testing Library test.
-- `netlify.toml` (API proxy before SPA fallback), `apps/api/Dockerfile` (multi-stage, system Chromium, non-root-friendly flags), `deploy/docker-compose.yml` (mem limit 1.5 GB, restart policy, OpenWA volume).
+- Initial `netlify.toml` scaffolding (historical), `apps/api/Dockerfile` (multi-stage, system Chromium, non-root-friendly flags), and `deploy/docker-compose.yml` (mem limit 1.5 GB, restart policy, OpenWA volume). The current frontend/API proxy is Cloudflare Pages; see the current architecture.
 
 ## How to run
 
@@ -40,10 +40,10 @@ curl http://localhost:3001/api/health
 
 1. **Neon proof needs credentials.** The shell's `DATABASE_URL` is an unrelated local project string (`postgresql+psycopg2://...@localhost/sangad`), not Neon and not supported by `pg`. It was not used. `npm run db:proof -w @healthcare/api` is ready and runs the trivial `_phase0_check` migration once the pooled Neon string is provided.
 2. **Headless Chromium render under QEMU.** The arm64 image builds and the Chromium binary runs, but `--dump-dom` hangs under QEMU emulation on this x86 Windows host. Run the full headless smoke on a real arm64 VM before Phase 7 deployment.
-3. **Netlify header substitution** remains unverified (OPEN_QUESTIONS 18); origin protection fallback must be chosen before deployment.
+3. The initial Netlify header-substitution approach was not verified and is superseded by the Cloudflare Pages Function proxy. Live direct-origin rejection on the Pages-to-Tailscale-Funnel path remains pending.
 
 ## Assumptions used
 
 - One master account with master-created members (Section 8 item 1).
-- Free-tier limits recorded 2026-11-03 (Netlify 300 credits, Neon 1 GB/100 CU-h, Oracle A1 2 OCPU/12 GB) in `DECISIONS.md`.
+- Historical free-tier limits recorded 2026-11-03 (including Netlify 300 credits, Neon 1 GB/100 CU-h, and Oracle A1 2 OCPU/12 GB) in `DECISIONS.md`; these are not the current hosting description.
 - No later-phase modules were built.

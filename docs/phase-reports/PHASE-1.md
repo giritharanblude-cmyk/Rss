@@ -48,12 +48,12 @@ Set `DATABASE_URL`, `JWT_SECRET`, `ORIGIN_SECRET`, and `ORIGIN_SECRET_ENFORCED=t
 
 1. **Neon database proof remains blocked.** The migrations and seed are implemented, but no migration or seed was run against a live database because the real pooled Neon `DATABASE_URL` is unavailable. The unrelated database value in the shell was not used. See `OPEN_QUESTIONS.md` item 15.
 2. **Real SMTP delivery remains unverified.** Hostinger credentials and the sender mailbox are needed to confirm OTP delivery and `verify()`. The mock adapter is used in tests. See `OPEN_QUESTIONS.md` item 16.
-3. **Origin deployment protection remains a deployment decision.** The API enforces the secret in production, but Netlify header substitution or an origin firewall/Cloudflare Access mechanism still needs confirmation. See `OPEN_QUESTIONS.md` item 18.
+3. **Live origin protection remains pending.** The API enforces the secret in production and the current Cloudflare Pages Function injects it, but direct-origin rejection on the Pages-to-Tailscale-Funnel path still needs live verification. See `OPEN_QUESTIONS.md` item 18.
 4. The Phase 0 arm64 Chromium render smoke still needs a real arm64 VM; QEMU rendering remains deferred to deployment (see `OPEN_QUESTIONS.md` item 20).
 
 ## Acceptance evidence
 
-- Full model: `apps/api/src/db/schema.ts`, `apps/api/drizzle/0000_skinny_gambit.sql`, and `apps/api/drizzle/0001_serious_whirlwind.sql`.
+- Initial Phase 1 model: `apps/api/src/db/schema.ts`, `apps/api/drizzle/0000_skinny_gambit.sql`, and `apps/api/drizzle/0001_serious_whirlwind.sql`. These are historical migrations; the current Drizzle migration head at main `151474c` is `0016_dashboard_notes`.
 - Master seed: `apps/api/scripts/seed-master.ts` and `apps/api/src/auth/seed.ts`.
 - Auth and OTP: `apps/api/src/auth.test.ts`; password hashes and OTP hashes are Argon2id.
 - Members and single-master rule: `apps/api/src/members.test.ts`.

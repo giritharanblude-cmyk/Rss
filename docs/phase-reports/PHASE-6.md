@@ -8,7 +8,7 @@ Gate mode: MANUAL
 
 - Settings is the single home for email and WhatsApp connection controls, current state, last-checked time, and a database-storage warning above 70% of the known free-tier cap.
 - Master-only member management moved into Settings with add, disable, and password-reset actions; the primary navigation stays at exactly six modules.
-- Role enforcement: the master can perform every action; members can use News Feed, view Delivery Log, and view Sources and Recipients read-only. Marking news important stays master-only because it can trigger an instant delivery (`DECISIONS.md`, 2026-11-04).
+- Role enforcement at the Phase 6 gate: master-only member management; members had read-only Sources and Recipients. Later merged work superseded the resource permissions with owner-scoped member Sources, Recipients, and Alert Rules. Settings and member management remain master-only; marking news important remains master-only.
 - Shared loading skeletons, status toasts, error banners with retry, empty states, and confirmations for destructive actions across the module pages.
 - Accessibility pass: skip link, visible focus outlines, labelled controls, one `h1` per page, reduced-motion support, and status wording alongside every colour-coded dot or badge.
 - Demo-data workflow with `[DEMO]`-prefixed sample sources, items, and recipients. Canonical category values replaced invalid demo topics, so the sample recipients also satisfy the shared schema.
@@ -117,10 +117,12 @@ Run against a disposable Docker `postgres:16-alpine` database on 2026-11-05; the
 
 ## Assumptions
 
-- Member access follows the Phase 6 default in `DECISIONS.md`: read-only Sources and Recipients, no Settings, no Alerts, and no important-marking.
+- The Phase 6 read-only Sources/Recipients and no-Alerts default in `DECISIONS.md` was superseded by later owner-scoped member resources. Settings/member administration and marking news important remain master-only.
 - A master resets access by setting a replacement password; the account's disabled state is preserved and existing sessions are invalidated through `session_version`.
 - The accessibility review server is accepted as development tooling, not application code.
 - `[DEMO] %` remains the reserved marker for demo records; the seed and clear scripts refuse to overwrite non-demo records at the fixed demo IDs.
+
+The Lighthouse results used fixed sample API data and the accessibility review server; they do not establish behavior against live feed or delivery content.
 
 ## Commits
 
