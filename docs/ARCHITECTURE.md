@@ -39,7 +39,7 @@ Why the split:
 | WhatsApp | Separate local OpenWA Docker service | The API connects through its OpenWA settings; no live session is connected per `PROGRESS.md`. |
 | API proxy | Cloudflare Pages Function | Requires `ORIGIN_BASE` and `ORIGIN_SECRET`; forwards the API request to the Funnel origin and adds the origin-secret header. |
 
-Netlify configuration is retained as historical scaffolding, not the current hosting description. Verified limits and their implications are recorded in `DECISIONS.md`.
+The former Netlify integration was historical scaffolding and has been removed. It is not part of the current hosting setup.
 
 ## Cloudflare Pages API proxy
 
@@ -93,7 +93,7 @@ The application uses polling rather than Server-Sent Events or WebSockets.
 /packages/shared zod schemas and shared types
 /deploy          docker-compose.yml and backup scripts
 /docs            requirements, phase reports, runbook
-netlify.toml     historical scaffolding; .env.example, AGENTS.md, PROGRESS.md
+Historical Netlify scaffolding (removed); .env.example, AGENTS.md, PROGRESS.md
 ```
 
 ## Staying inside the free database limits

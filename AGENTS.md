@@ -203,7 +203,7 @@ OpenWA runs in its own local Docker service, separate from the Fastify API conta
 /packages/shared zod schemas and shared types
 /deploy          docker-compose.yml and backup scripts
 /docs            requirements, phase reports, runbook
-netlify.toml (historical)  .env.example  AGENTS.md  PROGRESS.md
+Historical Netlify scaffold (removed)  .env.example  AGENTS.md  PROGRESS.md
 ```
 
 ### 5.7 Staying inside the free database limits
@@ -242,7 +242,7 @@ Each phase lists **Build** (tasks, in order) and **Acceptance criteria** (what t
 2. Create the state files from Section 2.
 3. Write `docs/ARCHITECTURE.md` from Section 5. Add a `DECISIONS.md` entry for each stack choice and for the free-tier limits you verified (with the date).
 4. List every ambiguity in `OPEN_QUESTIONS.md` with a default (start with Section 8).
-5. Scaffold the monorepo (workspaces), TypeScript configs, ESLint, Prettier, Vitest, a GitHub Actions workflow (lint, typecheck, test, build), `.gitignore`, `.env.example`, `netlify.toml` (Section 5.3), the backend `Dockerfile` (Section 5.5), and `deploy/docker-compose.yml`.
+5. The historical Phase 0 plan referenced Netlify scaffolding, which is not present on main; it also scaffolded the monorepo (workspaces), TypeScript configs, ESLint, Prettier, Vitest, a GitHub Actions workflow (lint, typecheck, test, build), `.gitignore`, `.env.example`, the backend `Dockerfile` (Section 5.5), and `deploy/docker-compose.yml`.
 6. Add `GET /api/health` and a placeholder web page, each with one passing test.
 7. **Free-stack proof tasks:** connect to a Neon database from the backend using the pooled string and run one trivial migration (mark "needs credentials" if none yet); build the backend image for arm64 and confirm Chromium launches headless inside it.
 

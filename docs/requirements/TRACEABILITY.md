@@ -50,7 +50,7 @@ Source: `Healthcare_RSS_News_Reader.docx`. IDs are the 1-based positions of the 
 | R103-R126 | Illustrative delivered, pending, failed, and retrying rows for WhatsApp/email | Delivery status model and rendering | `apps/api/src/delivery.test.ts`; `apps/web/src/pages/DeliverySettingsPages.test.tsx` | Context |
 | R127 | Green delivered, amber pending/retrying, red failed | Accessible delivery status styling and text | Phase 6 accessibility report; `apps/web/e2e/accessibility.e2e.ts` | Done |
 | R128 | Hosting | Hosting section label | Deployment configuration | Context |
-| R129 | Web app on Netlify | Static build and API proxy configuration | `netlify.toml`; `netlify/edge-functions/origin-secret.js`; `docs/RUNBOOK.md` | Deferred — approved by human; reason: needs live Netlify account; prerequisite: provisioned site, environment access, configured domain/DNS, and deployed API origin; verify: confirm HTTPS, the app/API proxy work on the public URL, and direct origin requests without the secret are rejected before deploy |
+| R129 | Web app on Netlify (historical hosting requirement) | Historical static build and API proxy scaffolding; current API proxy: `functions/api/[[path]].ts` | Historical paths: `netlify.toml` (not present on main) and `netlify/edge-functions/origin-secret.js` (removed here); current Pages proxy: `functions/api/[[path]].ts` | Deferred — approved by human; this Netlify-specific requirement is historical and the current app uses Cloudflare Pages. Current Pages/Funnel direct-origin verification remains pending; see `PROGRESS.md`. |
 
 ## Approved Phase 7 deferrals
 
